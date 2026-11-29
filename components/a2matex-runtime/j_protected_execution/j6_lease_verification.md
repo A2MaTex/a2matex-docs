@@ -27,10 +27,12 @@ flowchart TD
     G -.-> A[J9 gate and J11 admission - deferred]
 ```
 
-**Status: specified, not implemented.** This document defines the implementation
-and proposed test scope. Creating it does not verify Go/Backend interoperability.
-J5's internal session service and Backend's internal START issuer exist; public
-preparation/authorization/start integration is still incomplete.
+**Status: internal verifier implemented and verified on Linux.** All 22 pinned
+Backend v2 vectors, focused parser/trust/time/update tests, race checks, and the
+J5 nonconsumption seam pass. Windows amd64 verifier/session test binaries
+cross-compile; native Windows and real customer/package HTTP acceptance remain
+pending. No public preparation/authorization/start integration is enabled here.
+See the [implementation evidence](#implementation-evidence--2026-11-27).
 
 Read with [J1 wire and trust contracts](j1_production_contracts.md#63-signed-lease),
 [J5 session ownership](j5_authorization_sessions.md),
@@ -427,11 +429,12 @@ future-issuance rejection. Reuse the same verifier/anchor throughout each case's
 setup; every case gets independent trust/state. Record this clock adaptation in
 test names/comments so future fixture versions can replace it explicitly.
 
-### 10.2 Proposed focused tests
+### 10.2 Focused tests
 
-Discuss test scope before implementation as required by Runtime AGENTS.md.
-This spec defines cases; it neither adds tests now nor assumes test approval.
-Use existing package/session fixtures and test conventions where applicable.
+The user explicitly approved this J6 test scope before tests were added, as
+required by Runtime AGENTS.md. Package-local table tests and the existing J5
+fixture/service helpers implement the following matrix. No real credentials
+or production database are used.
 
 | Area | Required checks |
 | --- | --- |
@@ -513,3 +516,34 @@ entitlement revocation before the next Backend decision or expiry. J6 does not
 add polling/revocation push. Local administrator tamper resistance, secure
 hardware time, dynamic key discovery and unattended restart recovery remain
 outside this MVP.
+
+## Implementation evidence — 2026-11-27
+
+- `internal/validation/executionlease` implements New/Verify, private grant state,
+  strict duplicate-aware flat-object decoding, copied Ed25519 trust and original
+  JWS-byte verification. Shared constants/errors live in their existing folders.
+- All 22 Backend v2 cases pass, with initial/current grants established through
+  verification and explicit 1200-second clock advances for renewal cases. The
+  vendored manifest/vector bytes exactly match the accepted digest and source.
+- Focused tables cover correct signatures on semantically invalid material,
+  valid signed tokens at exactly 8192 bytes and rejection at 8193, canonical
+  base64url, closed headers/claims, scalar/UUID/hash boundaries, malformed trust,
+  key rotation, immutable replay, hard-expiry equality, full-precision/final
+  timing fences, cancellation and concurrent checks. Statement coverage is 96.5%.
+- The J5 service test signs a synthetic decision over a genuine pending Binding.
+  Failed and valid J6 checks leave Lookup unchanged; only explicit J5 Consume
+  transfers material. No production adapter or admission behavior is implied.
+- Focused J6/J5 normal and race tests pass. Existing `internal/validation/...`
+  and `internal/api/...` regressions pass, including HTTP tests with local socket
+  access. Formatting, Linux agent build, targeted vet and diff checks pass.
+- Windows amd64 J6 verifier and J5 session test binaries cross-compile. These
+  tests were not executed on Windows. Native Windows, actual Runtime composition,
+  Backend HTTP exchange, envelope/decryption and Product execution remain pending
+  in their assigned phases.
+- Verification used a temporary writable Go build cache because the session's
+  default cache was read-only. No dependency, generated-code, configuration,
+  credential, API, database or production key changes were needed.
+
+The next ordered task is Backend session-bound key-envelope/public authorization
+API work. J6's pure renewal/reauthorization predicates do not implement those
+Backend operations or J12/J14 live application/locking.

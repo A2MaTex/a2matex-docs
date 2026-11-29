@@ -80,12 +80,14 @@ inside a project or workflow directory.
 
 ## 3. Endpoint set
 
-The separately planned [J1 Production API family](../j_protected_execution/j1_production_contracts.md#4-runtime-production-endpoint-inventory)
+The [J1 Production API family](../j_protected_execution/j1_production_contracts.md#4-runtime-production-endpoint-inventory)
 adds public package-schema inspection, authorization-session preparation and
-protected Product runs. It is not implemented by this contract update. Its
+protected Product runs. J4/J10/J11 implement inspection, preparation and initial
+Product start/read/control. Renewal, Product SSE and reauthorization remain later
+deliveries. Its
 exact routes/DTOs, Backend response differences and safe Product projections
 are defined in J1; Development request/response shapes below remain unchanged.
-J1's planned package calls use `X-A2MaTeX-Package-Directory` for a percent-encoded
+J1's package calls use `X-A2MaTeX-Package-Directory` for a percent-encoded
 absolute Launcher-selected root and JSON `packageRef` for
 `<productId>/<fileName>`, using a safe local `.a2m` basename, normally
 `package.a2m`. Product ID is matched to the folder; Release identity comes from
@@ -95,8 +97,9 @@ the validated manifest. The default root is the OS Documents folder plus
 for required-header operations, Windows/Linux encoding, containment, frozen
 session roots and single-installed-Release updates. This adds no filesystem
 header requirement to existing Development APIs.
-Runtime J11 must fence Product data from Development reads/actions/history/
-artifacts and filter it from `/events` before enabling protected starts.
+Runtime J11 fences Product data from Development reads/actions/history/
+artifacts and filters it from `/events`, including retained history after restart.
+See [verified Launcher API usage](../integration/launcher.md#start-and-control-a-product-run).
 J13 supplies `/product-events` using the existing I3/I4 machinery and global
 cursor, not another broker. The accepted API families coexist without a mode flag.
 
@@ -563,6 +566,18 @@ later action. A cancellation remains pending until H12 joins cleanup, including
 when SQLite already shows CANCELLED. After that group retires, repeated CANCEL
 against its saved CANCELLED record returns 200 without changing it.
 
+### Planned Product authorization read
+
+`GET /product-runs/{runGroupId}/authorization` is **specified, not implemented**
+by [J13](../j_protected_execution/j13_authorization_state_signals.md#3-public-authorization-get).
+It requires local Bearer, a canonical UUID and no body/query/Last-Event-ID.
+An optional package-directory header is normalized without filesystem access.
+Success is 200/no-store with the bare seven-field AuthorizationView from J1.
+Missing/Development identity is 404; a live commit/install/publication transition
+can return safe 503 rather than mixing saved and RAM authority. Terminal history
+is ENDED and never reconstructs a lease. GET does not renew, resume or publish.
+Full ProductSnapshot remains the cursor-bearing repair response.
+
 ## 10. SSE replay and live delivery
 
 `GET /events` requires `Accept: text/event-stream` and the bearer header.
@@ -597,12 +612,34 @@ data: {"cursor":"42","type":"NODE_ATTEMPT_STATE_CHANGED","occurredAt":"2026-10-2
   `Cache-Control: no-store`.
 
 The implemented Development stream is Runtime-wide and unfiltered among
-Development executions. Before Product execution is enabled, J11 filters all
-Product rows from this surface and J13 adds the separate safe `/product-events`
-projection defined by J1. Filtering preserves global cursor gaps and existing
+Development executions. J11 filters all Product rows from this surface; [J13](../j_protected_execution/j13_authorization_state_signals.md)
+specifies the separate safe `/product-events` projection; it remains unimplemented. Filtering preserves global cursor gaps and existing
 replay/heartbeat behavior. The client filters delivered Development events using event
 correlation fields. A7 does not add per-device cursors, log messages, command
 events, or artifact events.
+
+### Planned Product event stream
+
+`GET /product-events` is **specified, not implemented** by
+[J13](../j_protected_execution/j13_authorization_state_signals.md#8-product-sse-request-replay-and-lifecycle).
+It reuses local Bearer, exact SSE Accept/Last-Event-ID semantics, event/heartbeat
+framing, no-store, write deadlines, replay/retention and owner cancellation above.
+Reject body and every query, including a bare trailing question mark; normalize
+an optional package-directory header without using it as a filter or file root.
+
+Only safe Product group/device states and the two A6 authorization types are
+visible. All Development and internal Product attempt/retry rows are suppressed.
+Projection rebuilds allowed payloads and strips node/attempt/nextNodeId/output/
+private-error fields before writing. The Development endpoint remains unchanged.
+Both use one global cursor: gaps are expected and hidden rows advance only the
+server's scan position. No hidden ID is placed in a heartbeat.
+
+Repair 410 using a full ProductSnapshot and its cursor, not the bare authorization
+GET. When active read returns 404, open without Last-Event-ID then re-read active
+state after establishment to cover a newly admitted run; never send cursor zero.
+A committed new-grant ACTIVE event is acceptance, not automatic Resume; coherent
+reads may be 503 until RAM installation settles. J13 does not implement Launcher
+scheduling, Backend requests or fresh-session recovery.
 
 ## 11. Artifact retrieval
 

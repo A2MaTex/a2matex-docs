@@ -4,11 +4,11 @@
 
 **Phase:** A6 — Event and error schemas
 
-**Planned Product extension:** [J1](../j_protected_execution/j1_production_contracts.md#8-production-projections-events-and-existing-api-compatibility)
-defines summary-only Product snapshots/events, cross-family privacy fences,
-two additional persisted authorization event types and their Product-only SSE
-projection. These are implemented in J11/J13, not delivered by this document
-change. The existing Development stream retains its four event types.
+**Product extension status:** J11 classification/privacy and J12 renewal are
+implemented. [J13](../j_protected_execution/j13_authorization_state_signals.md)
+specifies the two additional persisted authorization types, atomic public state
+and Product-only SSE; those J13 changes are not implemented by this document.
+The existing Development stream keeps its original four event types.
 
 ## 1. Purpose
 
@@ -34,10 +34,10 @@ Every persisted execution event contains exactly:
 | Field | Type | Rule |
 |---|---|---|
 | `cursor` | String | Positive decimal, opaque to clients, strictly increasing Runtime-wide |
-| `type` | EventType | One of the four closed MVP event types |
+| `type` | EventType | Four implemented types; planned J13 persistence adds the two authorization types below |
 | `occurredAt` | Timestamp | A1 UTC RFC 3339 millisecond format |
 | `runGroupId` | UUID | Required on every event |
-| `deviceExecutionId` | UUID | Required except for RunGroup events |
+| `deviceExecutionId` | UUID | Required except for RunGroup events and the planned two group-only authorization types |
 | `nodeAttemptId` | UUID | Required for attempt and retry events |
 | `nodeId` | String | Required for attempt and retry events |
 | `payload` | Object | Exact object defined by `type` |
@@ -54,7 +54,8 @@ The A6 cursor and A5 `NodeAttempt.sequence` have different purposes:
 
 ## 3. Event types and payloads
 
-The MVP event set is exactly:
+The implemented Development event set is exactly these four types. The J13
+persistence extension and separate Product projection follow below:
 
 ### `RUN_GROUP_STATE_CHANGED`
 
@@ -120,6 +121,43 @@ Payload:
 `nextAttemptNumber` is 2 through 3. `delayMs` is 0 through 60,000 and must
 match the admitted A2 retry policy.
 
+### Planned J13 authorization types and Product projection
+
+These types are **specified, not implemented**. Their exact shared object,
+validation, migration, state transitions and publication ownership are defined
+in [J13](../j_protected_execution/j13_authorization_state_signals.md#4-exact-product-event-contract).
+
+| Additional persisted type | Exact payload | Correlation |
+| --- | --- | --- |
+| AUTHORIZATION_STATE_CHANGED | Bare AuthorizationView with executionId, state, runtimeSessionId, leaseFamilyId, sequence, refreshAfter and expiresAt | Group only; no device, attempt or node fields |
+| AUTHORIZATION_RENEWAL_REQUIRED | Exactly `{authorization: AuthorizationView, reason}`; reason is SCHEDULED or ATTEMPT_BUDGET and the view state is RENEWAL_REQUIRED | Group only; no device, attempt or node fields |
+
+A real accepted grant produces STATE_CHANGED even when the preceding grant was
+ACTIVE. Entering the public renewal-required projection produces only REQUIRED,
+at most once per grant, preserving the first persisted reason. A superseded,
+never-committed RAM hint can coalesce. Exact J12 receipt replay and same-current
+grant no-op emit no event. EXPIRED is published only after existing settlement
+and definition-release confirmation. ENDED shares the existing terminal/recovery
+transaction. No new per-node persistence or operational-log event is introduced.
+
+The dedicated planned `/product-events` stream delivers Product group events
+with `{status}`, Product device events with `{status}` and optional fixed safe
+terminal error, plus the two authorization types. It strips nextNodeId and all
+node/attempt/output/crypto fields. It suppresses Product attempt/retry rows and
+all Development rows. The existing `/events` stream suppresses all Product rows
+and retains its original four-type contract.
+
+Both streams use the same global journal/cursor/floor and I3/I4 delivery bounds.
+Known hidden rows advance only the internal scan position; visible frame IDs can
+have gaps. A heartbeat never exposes a hidden cursor. Unknown type/kind or a
+corrupt allowed payload fails closed rather than falling back to raw JSON.
+
+A committed ACTIVE event records accepted grant metadata, before J12 completes
+RAM installation. It neither resumes user-Paused work nor proves a node ran.
+Coherent reads can briefly be 503 during commit/install/publication. The full
+ProductSnapshot supplies the atomic watermark for client repair; the bare
+authorization GET adds no cursor or event version.
+
 ## 4. Persistence, replay, and expiry
 
 Every state-change event is written in the same transaction as its A5 state
@@ -173,11 +211,12 @@ Validation diagnostics remain the bounded C1/A7 diagnostic list;
 uses the A5 `CANCELLED` state and is not an error.
 
 Connector, observation, OCR, selector, license and other deferred feature codes
-are not reserved in v1. The separately planned J1 Product extension reserves
+are not reserved in v1. The J1 Product extension adds
 `IDEMPOTENCY_CONFLICT`, `AUTHORIZATION_SESSION_UNAVAILABLE`,
 `AUTHORIZATION_EXPIRED` and `AUTHORIZATION_INVALID` with the exact HTTP/retry
 semantics in [J1 section 9](../j_protected_execution/j1_production_contracts.md#9-runtime-failures-retry-and-lifecycle-response-semantics).
-These are not implemented codes in the current Runtime. Product projections
+These Product error codes are implemented by J11/J12; J13 reuses their fixed
+read/error behavior. Product projections
 must never expose internal NodeAttempt errors through a Development route.
 
 The four API transport codes are produced only by the A7 boundary before or

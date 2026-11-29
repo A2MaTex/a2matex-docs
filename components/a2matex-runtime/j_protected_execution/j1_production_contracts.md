@@ -33,8 +33,9 @@ sequenceDiagram
     Note over L,B: J12-J14 renewal, expiry and reauthorization follow the same bindings
 ```
 
-**Status: specification and protocol fixtures delivered; implementation and
-platform acceptance pending.** J1 introduces no handler, Backend endpoint,
+**Status: J1 contracts and protocol fixtures delivered.** Current Runtime
+implementation is tracked through J11; native/live platform acceptance remains
+pending. J1 introduces no handler, Backend endpoint,
 migration, signing deployment, encryption service or Launcher code. The
 [34-step implementation order](../../../phase_j_implementation.md) is the
 execution order: J numbers belong only to Runtime. Backend, Launcher and manual
@@ -204,7 +205,7 @@ calculates the current ZIP hash and returns
 it in `PublicPackage`. No expected hash or separate IDs are accepted by this API.
 Its strict request limit is 4 KiB, independent of the existing package byte budgets.
 
-The later session-preparation `PackageSelection` contains exactly:
+The session-preparation `PackageSelection` contains exactly:
 
 ```json
 {
@@ -298,8 +299,11 @@ never bypasses verification.
 ## 4. Runtime Production endpoint inventory
 
 All paths include the local `/api/v1` prefix. The [J4 schema inspection route](j4_package_input_schema_api.md)
-is implemented; session, protected-run and Product-monitoring routes below remain
-planned. Product execution reads will reuse existing repositories and engine state;
+and [J10 session preparation](j10_session_preparation_api.md) are implemented;
+J11 initial protected start, Product snapshots/controls and J12 renewal acceptance
+are implemented. Dedicated authorization read/events and reauthorization remain
+planned.
+Product execution reads reuse existing repositories and engine state;
 they are projections, not another execution store.
 
 | Method and path                                                    | Owner             | Strict request                                                                              | Success                                                    |
@@ -311,8 +315,8 @@ they are projections, not another execution store.
 | `GET /api/v1/product-runs/{runGroupId}`                            | J11               | Canonical UUID; no body/query                                                               | 200 saved/live `ProductSnapshot`                           |
 | `POST /api/v1/product-runs/{runGroupId}/actions`                   | J11/J14 using H13 | Exactly `{action: "PAUSE"                                                                   | "RESUME"                                                   | "CANCEL"}` | Existing 202 accepted / 200 achieved / 409 `{error,snapshot}` semantics using Product projection |
 | `POST /api/v1/product-runs/{runGroupId}/authorization/renew`       | J12               | `{requestId, runtimeSessionId, authorization: RenewalAuthorization}`                        | 200 `AuthorizationView`                                    |
-| `GET /api/v1/product-runs/{runGroupId}/authorization`              | J13               | No body/query                                                                               | 200 `AuthorizationView`                                    |
-| `GET /api/v1/product-events`                                       | J13 using I3/I4   | Exact `Accept: text/event-stream`, optional positive decimal `Last-Event-ID`; no body/query | 200 Product SSE; existing 400/410 pre-stream cursor errors |
+| `GET /api/v1/product-runs/{runGroupId}/authorization`              | [J13](j13_authorization_state_signals.md) | No body/query                                                                               | 200 `AuthorizationView`                                    |
+| `GET /api/v1/product-events`                                       | [J13](j13_authorization_state_signals.md) using I3/I4 | Exact `Accept: text/event-stream`, optional positive decimal `Last-Event-ID`; no body/query | 200 Product SSE; existing 400/410 pre-stream cursor errors |
 | `POST /api/v1/product-runs/{runGroupId}/authorization/reauthorize` | J14               | `{requestId, runtimeSessionId, authorization: InitialAuthorization}`                        | 200 `ProductSnapshot`; does not create a new group         |
 
 There is no HTTP upload, arbitrary unzip, plaintext decrypt, key export, session
@@ -803,6 +807,12 @@ body. Resolve an already accepted identical mutation before treating its pending
 session as consumed. Return the current public view without applying it twice;
 changed content conflicts and a superseded grant cannot replace a newer one.
 Persistence/owner failures follow the existing commit-unknown/fatal-stop rule.
+For J12, exact current saved mutation-receipt replay is a read of a previously
+accepted decision and may return current EXPIRED/ENDED history without granting
+permission. A fresh intent still cannot renew expiry or attach to a terminal or
+recovered execution. Superseded/changed request identity conflicts. The detailed
+[J12 renewal spec](j12_renewal_acceptance.md) fixes that distinction, safe receipt
+storage and the commit/install boundary.
 
 Backend reauthorization advances the **same family** sequence and rotates the
 session/key binding on that row. An identical successful J14 request replays
@@ -830,6 +840,12 @@ applicable; otherwise project COMMAND_FAILED with `Product execution failed.`
 and retryable false. Do not infer safe redispatch from that public projection.
 `authorization` is the view below. Run completion is still established by the
 saved group/device statuses, not by a lease response.
+
+Staged delivery: J12 commits current provenance and safe renewal receipts; J13
+adds the complete authorization-event schema/publication and Product SSE. Until
+that delivery, a snapshot cursor is the execution-event watermark, not a version
+of every authorization field. Do not expose planned authorization events or
+invent an execution status change solely for renewal.
 
 `AuthorizationView` is exactly `{executionId, state, runtimeSessionId,
 leaseFamilyId, sequence, refreshAfter, expiresAt}`. State is ACTIVE,
@@ -860,12 +876,23 @@ Public Product group events reuse `RUN_GROUP_STATE_CHANGED`. Product device
 events reuse `DEVICE_EXECUTION_STATE_CHANGED` with exactly `{status}` and an
 optional generic safe terminal error; neither nodeId nor nextNodeId is present.
 Internal attempt/retry events are never delivered on either customer stream.
-The A6 persistence union gains two **planned** Product-only events:
+The [J13 implementation spec](j13_authorization_state_signals.md) defines the
+public projection, migration and transaction/monitor hooks. Both J13 routes and
+the additional event types remain **planned, not implemented**. The A6
+persistence union gains these two Product-only events:
 
 | Type                             | Exact payload; group correlation only                                                      |
 | -------------------------------- | ------------------------------------------------------------------------------------------ |
 | `AUTHORIZATION_STATE_CHANGED`    | `AuthorizationView`; commit on admission, accepted renewal/reauthorization, expiry and end |
-| `AUTHORIZATION_RENEWAL_REQUIRED` | `{authorization: AuthorizationView, reason: "SCHEDULED"                                    | "ATTEMPT_BUDGET"}`; emit once per accepted grant when entering renewal-required |
+| `AUTHORIZATION_RENEWAL_REQUIRED` | Exactly `{authorization: AuthorizationView, reason}`; reason is SCHEDULED or ATTEMPT_BUDGET, once per durable renewal-required transition for an accepted grant |
+
+J13 makes once-per-grant precise: at most one durable REQUIRED event when the
+current public projection enters RENEWAL_REQUIRED. The first persisted reason
+wins. A never-committed RAM hint can coalesce if renewal/termination supersedes
+it; committed events remain ordered and replayable. Node permission checks stay
+memory-only. A new-grant ACTIVE event records committed acceptance before RAM
+installation; it is not an automatic Resume or proof of execution progress.
+Coherent GET/snapshot can return 503 during that installation/publication gap.
 
 These have the normal cursor/type/occurredAt/runGroupId envelope and no device,
 node, input or private crypto correlation. Persist state/event atomically before
@@ -933,8 +960,9 @@ public verification key/kid and fixed-clock positive/negative/replay cases.
 Re-sign the exact canonical payload, do not rename a decoded field and reuse
 its signature. Include rejection of customerId as an unknown field. Generation uses the actual Backend signing provider with synthetic identities;
 Backend signature/digest tests pass. Internal issuer transactions are separately
-verified against PostgreSQL. Runtime J6 consumption and real customer/package
-HTTP exchange remain pending, not implied by fixture delivery.
+verified against PostgreSQL. [J6](j6_lease_verification.md) now consumes all 22
+pinned v2 cases successfully with explicit renewal clock setup. Real customer/
+package HTTP exchange remains pending; local fixture parity does not establish it.
 
 Backend/Runtime tests vendor the applicable new set and digest locally; they
 do not require a sibling checkout. Package/encryption bytes can retain their

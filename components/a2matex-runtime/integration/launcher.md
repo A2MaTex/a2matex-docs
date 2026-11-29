@@ -12,10 +12,18 @@ or credentials.
 | Service | Method and path | Availability and Launcher use | Integration instructions |
 | --- | --- | --- | --- |
 | Backend | `GET /products/{productId}/package-download` | Available: obtain eligible Release identity, exact filename, byte length, SHA-256 and temporary download URL. | [Download](#backend-package-download) |
+| Backend | `POST /execution-authorizations` | Available START authorization: obtain a signed lease and session-bound encrypted key using a real prepared Runtime session. Requires deployment permission assignment; use the prepared session for protected start. | [Authorization](#backend-execution-authorization) |
 | Package storage | `GET <downloadUrl>` | Available: download encrypted `.a2m` bytes without Backend/Runtime credentials. | [Install](#download-and-activate-an-installation) |
 | Runtime | `GET /api/v1/runtime-info` | Available: authenticated readiness check before every Runtime operation and build compatibility information. | [Owned process](#start-and-check-the-session) |
 | Runtime | `GET /api/v1/health` | Available: optional unauthenticated HTTP liveness diagnosis. It is not an authenticated readiness gate. | [Health reference](managed_runtime.md#get-apiv1health) |
+| Backend | `POST /execution-authorizations/{leaseFamilyId}/renew` | Available: issue a later grant for the same unexpired family; submit it to Runtime separately. | [Backend renewal](#renew-backend-authorization) |
 | Runtime | `POST /api/v1/product-packages/input-schema` | Available: inspect an installed package and return public identity/schema/actual ZIP hash. No execution starts. | [Input form](#open-a-package-input-form) |
+| Runtime | `POST /api/v1/product-sessions` | Available when configured production trust is enabled: prepare a START session; 201 new / 200 pending replay. REAUTHORIZE remains unavailable. No execution starts. | [Preparation](#prepare-a-product-session) |
+| Runtime | `POST /api/v1/product-runs` | Available for initial protected execution: 201 admitted / 200 saved replay. | [Start](#start-and-control-a-product-run) |
+| Runtime | `GET /api/v1/product-runs/active` | Available: safe current Product snapshot; 404 when idle or Development active. | [Poll](#poll-a-safe-snapshot) |
+| Runtime | `GET /api/v1/product-runs/{runGroupId}` | Available: safe live/retained Product snapshot. | [Poll](#poll-a-safe-snapshot) |
+| Runtime | `POST /api/v1/product-runs/{runGroupId}/actions` | Available: Pause/Resume while authorized, Cancel including parked expired runs. | [Controls](#pause-resume-and-cancel) |
+| Runtime | `POST /api/v1/product-runs/{runGroupId}/authorization/renew` | Available: verify/install a later same-session grant; 200 safe AuthorizationView, including exact current receipt replay. | [Apply renewal](#apply-a-renewed-grant-to-runtime) |
 | Runtime | `GET /api/v1/devices` | Available: read this Runtime session's last successful inventory. | [Device picker](#android-device-picker) |
 | Runtime | `POST /api/v1/devices/refresh` | Available: scan ADB and refresh inventory. | [Device picker](#android-device-picker) |
 | Runtime | `GET /api/v1/runs/active` | Existing engine read: current non-terminal group, or 404 when idle. Not a protected Product projection. | [Snapshots](#read-progress-and-retained-results) |
@@ -23,13 +31,14 @@ or credentials.
 | Runtime | `POST /api/v1/runs/{runGroupId}/actions` | Existing engine controls: Pause, Resume or Cancel an admitted group. Does not admit a Product package. | [Controls](#run-controls) |
 | Runtime | `GET /api/v1/device-executions/{deviceExecutionId}/attempts` | Existing engine history: paged committed node attempts/outputs, for developer diagnostics. | [Attempt history](#saved-node-attempt-history) |
 | Runtime | `GET /api/v1/artifacts/{artifactId}` | Existing engine artifacts: retrieve screenshot PNG bytes by committed artifact ID. | [Artifacts](#screenshot-artifacts) |
-| Runtime | `GET /api/v1/events` | Existing engine SSE: committed Runtime-wide events, for developer diagnostics. | [Events](#continuous-execution-events) |
+| Runtime | `GET /api/v1/events` | Development SSE: Product rows are suppressed, including retained/recovery events. | [Events](#continuous-execution-events) |
 
-**Customer Product execution is not available yet.** Package-session preparation,
-Backend execution authorization, protected start, renewal, reauthorization and
-customer-safe Product monitoring are not ready to integrate. Keep customer Run
-disabled. Existing plaintext `POST /runs`, workflow validation and compilation
-belong to Studio/Development; do not send customer `.a2m` packages through them.
+**Initial protected Product execution is available for integration testing.**
+Use Product start/snapshot/control and renewal routes below. Product SSE and fresh
+reauthorization remain deferred; keep customer rollout gated on remaining
+lifecycle integration and native acceptance. Plaintext `/runs`, validation,
+compilation, attempt history, artifact retrieval and `/events` are Development
+surfaces and cannot be used to inspect/control Product executions.
 
 Starting/stopping Runtime uses native process APIs and private pipes, not HTTP.
 The [integration order](#integration-order) below is the starting point for a new
@@ -54,7 +63,14 @@ flowchart TD
     D --> R[Start owned child if needed and probe authenticated readiness]
     R -->|Owner conflict or startup failure| Y[Show failure and leave request unsent]
     R --> E[Inspect installed package and render typed fields]
-    E -.-> F[Protected execution integration is deferred]
+    E --> P[Confirmed test intent prepares Runtime session]
+    P -->|201 new or 200 pending replay| B2[Launcher requests Backend START authorization]
+    P -->|Invalid unavailable or busy| X2[Show safe failure and preserve operation identity]
+    B2 --> F[Start authorized Product and poll safe snapshot]
+    F --> G[Pause resume or cancel under the accepted grant]
+    F --> B3[Obtain Backend renewal and submit it to the live Runtime]
+    B3 --> G
+    F -.-> N[Product SSE and fresh reauthorization are deferred]
 ```
 
 Available Runtime behavior has Linux verification and Windows cross-build
@@ -75,9 +91,12 @@ complete instructions and defines an observable result before moving on.
 | 2 | [Own the Runtime process](#start-and-check-the-session) | Start child, receive private readiness, authenticate Runtime Info, handle a competing owner, then shut down cleanly. |
 | 3 | [Download and install a Product](#download-and-install-a-product) | Verify a real download's exact length/hash and activate one installation record without destroying a previous working installation. |
 | 4 | [Open and validate the input form](#open-a-package-input-form) | Inspect that installed selection, render typed fields and ignore stale responses. |
-| 5 | [Integrate the device picker](#android-device-picker) | Refresh actual ADB inventory, select READY serials and show refresh failures. Customer Run remains disabled. |
-| 6 | [Wire existing run diagnostics when needed](#existing-run-diagnostics) | Observe an existing Development/test group through APIs, without exposing its internals as customer Product monitoring. |
-| 7 | [Perform Launcher acceptance](#manual-checks-and-acceptance) | Run process, install, form, error and cleanup cases through the Launcher UI/native bridge on Linux and Windows. |
+| 5 | [Integrate the device picker](#android-device-picker) | Refresh actual ADB inventory, select READY serials and show refresh failures. Use actual readiness; admission rechecks the whole selection. |
+| 6 | [Prepare a Product session](#prepare-a-product-session) | Configured trust is enabled; a confirmed integration-test intent gets 201 and identical same-process replay gets 200. Keep pending material bound to the current owned process. |
+| 7 | [Obtain Backend authorization](#backend-execution-authorization) | Use the actual Runtime public result, separate Backend credentials and a different authorization request ID. Retain the lease/envelope in native RAM; do not submit it to Development `/runs`. |
+| 8 | [Start and control a Product run](#start-and-control-a-product-run) | Real prepared session/authorization starts all selected devices; safe snapshots, replay, controls and expiry are observable. |
+| 9 | [Apply renewed authorization](#apply-a-renewed-grant-to-runtime) | Preserve independent Backend/local retry identities; same-group renewal advances the accepted deadline and preserves user Pause. |
+| 10 | [Perform Launcher acceptance](#manual-checks-and-acceptance) | Run process, install, form, preparation/replay, error and cleanup cases through the Launcher UI/native bridge on Linux and Windows. |
 
 ## Configure clients and local state
 
@@ -315,8 +334,8 @@ target environment before enabling downloads for customers.
 
 ### Package installation and location contract
 
-Implement this installation layout in Launcher. Schema inspection is available;
-session preparation and protected execution remain unavailable.
+Implement this installation layout in Launcher. Schema inspection and configured
+START session preparation, protected execution and local renewal are available.
 
 Launcher owns the selected package root. Default to the host's actual Documents
 folder plus `a2matex/products`, allowing a user-selected absolute
@@ -353,9 +372,9 @@ installed Release; filenames and UUID ordering do not choose it.
 For schema inspection, send the root in the header and exactly `packageRef` and
 `launcherVersion` in the JSON body, as shown in the
 [schema request](#read-the-installed-packages-input-schema). Separate IDs and a
-request hash are not accepted. Later session preparation/protected starts will
-have their own contracts; do not call an unavailable endpoint or use Development
-`/runs` to substitute for it. Never send the directory header to Backend/R2 or add
+request hash are not accepted by inspection. [Session preparation](#prepare-a-product-session)
+has its own hash-bound contract. Use the [Product start API](#start-and-control-a-product-run); do not use
+Development `/runs` to substitute for it. Never send the directory header to Backend/R2 or add
 it to Studio's Development requests.
 
 Encode the absolute native root once as RFC 3986 UTF-8 percent encoding (4 KiB
@@ -597,7 +616,7 @@ Raw numeric edit text can be held while the user types, but validate it before
 constructing the JSON number. Do not use permissive partial parsing that turns
 `"12abc"` into `12`, or convert an empty edit into zero. Unsupported schema
 features/types produce **Unsupported input form**; do not silently skip fields
-or submit a partial object. Runtime remains authoritative at future admission.
+or submit a partial object. Runtime remains authoritative at Product admission.
 
 For the schema API's existing example, a valid locally collected object is:
 
@@ -609,9 +628,11 @@ For the schema API's existing example, a valid locally collected object is:
 ```
 
 This object is a form result, not another input-schema request. It stays in
-session memory for the future protected run integration. Do not send it to the
+session memory for the protected run integration. Do not send it to the
 schema endpoint or substitute a Development `/runs` request. The customer **Run**
-action stays disabled until protected execution integration is available.
+action can submit the protected flow only after typed inputs, readiness and
+authorization are available. Implement renewal submission through the chapter
+below; fresh-session reauthorization remains deferred.
 
 ### UI states and failure handling
 
@@ -621,7 +642,7 @@ action stays disabled until protected execution integration is available.
 | Downloading / verifying / installing | Show progress and the selected candidate; prevent competing install/update activation. Cancellation keeps the previous installation. |
 | Installed | Show the installed version; Open input form can request Runtime readiness/inspection. |
 | Starting Runtime / loading schema | Show loading; keep current selection identity so a late result can be discarded. |
-| Form ready | Show fields and inline validation. Indicate execution is unavailable in this build. |
+| Form ready | Show fields and inline validation. Run uses preparation → Backend authorization → Product start after readiness and valid device selection. |
 | Package changed / malformed / incompatible | Invalidate the form; show repair or compatibility action from the existing API error table. |
 | Runtime in use / unavailable | Show ownership/startup failure and an explicit retry; retain a valid installation. |
 
@@ -664,12 +685,611 @@ Hardware determines practical capacity. Existing Development admission validates
 exact serial/input pairs for syntax, uniqueness and fresh readiness and accepts
 or rejects the complete selection. Do not silently deduplicate/filter a selection
 with different per-device inputs. Selection does not reserve a device or prove
-it will remain READY until future Product admission.
+it will remain READY until Product admission rechecks it.
 
-Customer selection can be integrated now while Run stays disabled. The protected
-start DTO and its authorization/readiness checks will be documented when available.
+Customer selection feeds the [protected start request](#start-and-control-a-product-run);
+admission rechecks the entire selection before committing any run.
 Use the [existing multi-device test walkthrough](../../../../a2matex-runtime/examples/h4/README.md)
 only for Development engine acceptance.
+
+## Prepare a Product session
+
+Use `POST {apiBaseUrl}/product-sessions` only after a confirmed Run intent or an
+explicit integration-test action. Do not prepare while opening/editing the input
+form, on a debounce, or on every readiness probe. This operation prepares
+authorization material and performs no Android action; use the Product start
+route after Backend authorization.
+
+### Enable preparation in the Runtime build
+
+The deployment/packaging owner supplies Runtime's allowed Backend signing public
+keys and enables preparation. Launcher forms must not accept verification keys
+from the customer or send them through API requests. Public trust belongs in the
+trusted Runtime startup configuration; Backend private signing keys never do.
+
+```yaml
+production:
+  authorization_enabled: true
+  verification_keys:
+    execution-test: |
+      -----BEGIN PUBLIC KEY-----
+      <deployment-approved Ed25519 SPKI public key>
+      -----END PUBLIC KEY-----
+  clock_skew: 30s
+```
+
+The placeholder is not a usable key. The kid must match Backend issuance exactly,
+including case. The production section supports YAML/JSON config files. Supply
+`--config <trusted-path>` alongside the existing owner-pipe arguments in Launcher's
+native spawn command. For standalone Postman testing the same option works on
+Linux and Windows; it does not replace the private managed-process integration.
+
+For Postman-only testing, create `runtime.yaml` using the real approved public
+key, build/install a compatible Runtime, and start the binary from its folder:
+
+```bash
+./bin/a2matex-runtime --config ./runtime.yaml
+```
+
+```powershell
+.\a2matex-runtime.exe --config .\runtime.yaml
+```
+
+These are standalone manual-test launches; the installed Windows executable path
+comes from packaging. Launcher itself keeps the owner pipes and app-close cleanup
+described in the native process guide.
+
+The corresponding environment variables are
+`A2MATEX_RUNTIME_PRODUCTION_AUTHORIZATION_ENABLED` (`true`/`false`),
+`A2MATEX_RUNTIME_PRODUCTION_CLOCK_SKEW` (`0s`–`30s`), and
+`A2MATEX_RUNTIME_PRODUCTION_VERIFICATION_KEYS` (a JSON object mapping exact kid to
+PEM string, with newlines JSON-escaped). Nonempty environment settings override
+file settings. Other existing config formats can still be used without a
+production section, using these environment settings for production trust.
+
+Preparation is disabled by default: a valid request returns 503 INTERNAL_ERROR;
+J4 inspection and Development APIs remain usable. Invalid **enabled** trust is a
+startup failure before HTTP/private readiness, never a silently disabled feature.
+When enabled, the normal `product_sessions` component-ready log precedes HTTP
+readiness. There is no signing-key discovery request or Runtime Info change.
+
+### Freeze one preparation intent
+
+The native client probes authenticated readiness before this operation. Keep one
+pending intent bound to the exact owned child process, normalized package root,
+packageRef, launcherVersion and the packageHash returned with the current J4
+schema. Keep collected form/device values locally; neither is sent to preparation.
+
+Create one lowercase UUID v4 requestId and send exactly this JSON:
+
+```json
+{
+  "requestId": "33333333-3333-4333-8333-333333333333",
+  "purpose": "START",
+  "package": {
+    "packageRef": "11111111-1111-4111-8111-111111111111/package.a2m",
+    "packageHash": "<actual 64-character lowercase hash returned by inspection>",
+    "launcherVersion": "0.1.0"
+  }
+}
+```
+
+Replace sample IDs/reference/hash with the actual installation and a fresh
+request ID. Do not add runGroupId, productId, releaseId, schema, workflow, inputs,
+device serials or authorization. The directory is a header, not a body field.
+The 4 KiB JSON limit applies independently of the encoded directory's 4 KiB bound.
+No query, multipart, binary upload or nonempty Content-Encoding is accepted.
+
+Use the same encoded root as inspection:
+
+| Host | Example X-A2MaTeX-Package-Directory |
+| --- | --- |
+| Linux | `%2Fhome%2Fdino%2FDocuments%2Fa2matex%2Fproducts` |
+| Windows | `C%3A%5CUsers%5CAdmin%5COneDrive%5CDocuments%5Ca2matex%5Cproducts` |
+
+The hash freezes the **installed selection**, not the newest Release on Backend.
+It prevents preparing different ZIP bytes under an old input form. An older
+eligible installed version can still be authorized. Do not silently replace the
+hash, package or form after a mismatch. Installation/update activation must not
+race a pending preparation or live use of that Product.
+
+### Postman, Linux and Windows requests
+
+In Postman use `POST {{apiBaseUrl}}/product-sessions`, Bearer
+`{{sessionToken}}`, Content-Type `application/json`, and one encoded directory
+header. Paste the START JSON as raw JSON with the actual inspected hash.
+apiBaseUrl already includes `/api/v1`; do not append that prefix again.
+
+For shell testing, save the same non-secret request body to a readable
+`prepare-session.json`. Use the connection/header variables from the
+[Linux connection example](#linux-request), then:
+
+```bash
+curl --noproxy '*' --request POST "$API_BASE_URL/product-sessions" \
+  --header "Authorization: Bearer $SESSION_TOKEN" \
+  --header 'Content-Type: application/json' \
+  --header "X-A2MaTeX-Package-Directory: $PACKAGE_HEADER" \
+  --data-binary @prepare-session.json
+```
+
+In PowerShell use the connection/root/header values from the
+[Windows connection example](#windows-powershell-request):
+
+```powershell
+$PrepareJson = Get-Content -LiteralPath .\prepare-session.json -Raw -ErrorAction Stop
+$Prepared = Invoke-RestMethod -Method Post -Uri "$ApiBaseUrl/product-sessions" `
+  -Headers $Headers -ContentType 'application/json' `
+  -Body ([Text.Encoding]::UTF8.GetBytes($PrepareJson)) -ErrorAction Stop
+```
+
+Probe Runtime Info again before each manual operation, as the native client does.
+Runtime does not populate shell variables. Never print credentials or enable
+shell tracing around requests. A temporary preparation failure is not permission
+to send the package or grant to the plaintext `/runs` API.
+
+### Read the preparation result
+
+Expect 201 Created for a new successful preparation. The bare response is:
+
+```json
+{
+  "requestId": "33333333-3333-4333-8333-333333333333",
+  "purpose": "START",
+  "executionId": "55555555-5555-4555-8555-555555555555",
+  "runtimeSessionId": "66666666-6666-4666-8666-666666666666",
+  "runtimePublicKey": "<Runtime-generated RSA-3072 SPKI DER in standard Base64>",
+  "runtimeKeyThumbprint": "<SHA-256 of that SPKI DER>",
+  "previousLeaseFamilyId": null,
+  "package": {
+    "productId": "11111111-1111-4111-8111-111111111111",
+    "releaseId": "22222222-2222-4222-8222-222222222222",
+    "version": "1.0.0",
+    "packageHash": "<same actual installed ZIP hash>"
+  },
+  "expiresAt": "2026-11-27T12:05:00.000Z"
+}
+```
+
+These are illustrative values; keep the real response in native RAM and match
+requestId/purpose/package against the pending intent. Runtime allocates the two
+different UUIDs. executionId will become the group ID only after future admission;
+no group exists yet. runtimeSessionId is not the local HTTP Bearer token.
+The public key/thumbprint must be forwarded unchanged, never regenerated in
+Launcher. There is no Backend `data` wrapper on this Runtime response.
+
+The pending lifetime is 300 seconds from Runtime's preparation reservation;
+verification/key generation consume that time. expiresAt is a UTC timestamp for
+client display; Runtime's monotonic deadline is authoritative. Replay does not
+extend it. Runtime holds the private key and captured encrypted bytes only in
+RAM; no session/key/receipt is restored after restart or saved in SQLite.
+
+An identical still-pending retry in the **same process** returns 200 OK with the
+same public result, key and expiresAt. Retain the original request body/root for
+lost-response retries. Never probe replay with a second HTTP request/cache first;
+the endpoint's 201/200 result is authoritative.
+
+### Failures, replay and process replacement
+
+All preparation errors use `{error:{code,message,retryable}}`, with retryable false.
+Explicit same-process retry decisions follow this table; do not add a generic
+automatic retry/relaunch loop around every business error.
+
+| HTTP / code | Native/UI action |
+| --- | --- |
+| 400 INVALID_REQUEST / 413 PAYLOAD_TOO_LARGE | Correct the strict JSON/header/identity shape. No input values or extra IDs belong here. |
+| 401 UNAUTHORIZED | Reestablish the current owned child's local authentication/readiness. Do not substitute a Backend token. |
+| 404 RESOURCE_NOT_FOUND | Show missing/repair installation; no package path is disclosed. |
+| 422 VALIDATION_FAILED | Show unusable package; invalidate stale form/selection as appropriate. Incompatibility and malformed/hash-mismatched packages share the fixed Product message. |
+| 409 IDEMPOTENCY_CONFLICT | A retained ID was reused with changed root/selection. Stop that intent; do not silently retry it with another hash. |
+| 409 RUNTIME_BUSY | Expensive preparation is running or bounded pending/receipt resources are full. Retain the intent; an explicit bounded retry can use the same ID. No device-count limit is implied. |
+| 409 AUTHORIZATION_SESSION_UNAVAILABLE | Retained intent expired, failed or was consumed. It cannot create replacement keys under that retained ID; require fresh explicit intent. |
+| 409 INVALID_EXECUTION_STATE | REAUTHORIZE has no live eligibility source yet. START is the supported integration path. |
+| 500 INTERNAL_ERROR | Key/dependency failure. Preserve operation identity and show failure; do not assume no pending publication occurred. |
+| 503 INTERNAL_ERROR | Disabled feature, cancelled request or temporary unavailable work. Check actual readiness/configuration; this response alone does not prove the child died. |
+
+If the response is lost after publication, the pending session remains replayable.
+A response-write failure does not delete it. If the child is replaced, invalidate
+its prepared-session state even when the new child reuses the port. Old local
+credentials fail and the old private key is gone. An old request ID or public
+response is not durable proof of a session in the new child. Later protected-start
+reconciliation must resolve an uncertain start before a new Run intent; there is
+no restart-and-resume behavior here.
+
+Unused pending sessions expire without a delete API. Closing the owner drains
+the session component and releases its pending material. Do not start another
+Runtime or disable owner shutdown to keep an expired/unavailable session alive.
+
+For manual acceptance, check 201 → identical 200, unchanged deadline, changed-body
+409, bad hash 422, missing file 404 and old-token 401 after process replacement.
+Observe no Android action or new execution/attempt/event/artifact rows. Capture
+the SQLite baseline after startup recovery, so D6 recovery is not mistaken for a
+preparation write. Native Windows/UNC and actual Launcher UI acceptance remain
+separate from the verified Linux agent and Windows cross-builds.
+
+Continue with [Backend authorization](#backend-execution-authorization) using the
+real returned session, then continue with [Product start](#start-and-control-a-product-run).
+
+<a id="backend-execution-authorization"></a>
+
+## Backend execution authorization
+
+This Backend API returns temporary START permission and a Release key encrypted
+for one prepared Runtime session. It does **not** start Android execution.
+Use [START preparation](#prepare-a-product-session) first, obtain this authorization,
+then call [Product start](#start-and-control-a-product-run). Backend and Runtime
+renewal are also available; fresh-session reauthorization remains unavailable.
+
+### Configure authentication and permission
+
+Use the Backend client/base URL and signed-in customer access token. The account
+must have current active Customer membership, usable Product access and the route
+permission `POST <configured API prefix>/execution-authorizations`. Have the
+Backend deployment owner seed/assign it and invalidate permission caches through
+the existing role-management mechanism. Admin permission by itself does not
+satisfy the Customer/entitlement checks. Disabled or invalid signing configuration
+cannot issue a grant; deploy Runtime verification trust before enabling new keys.
+
+Never attach the Runtime local token, package-directory header or signed storage
+URL to this request. Backend uses its configured prefix; `/execution-authorizations`
+is relative to that base, not to Runtime's apiBaseUrl.
+
+### Build one request from one Runtime preparation
+
+Use the actual preparation result's execution/session/public-key
+bindings and verified installed Product/Release/hash. Do not generate the RSA pair
+in Launcher, extract a private key, substitute the newest cloud Release/hash, or
+copy bindings from another preparation. The encrypted key is usable only by that
+matching live Runtime session.
+
+Create one fresh lowercase UUID v4 requestId for this authorization operation and
+keep the exact body for uncertain-response retries. The following values describe
+shape; placeholders are not executable keys or live customer data:
+
+```json
+{
+  "requestId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "purpose": "START",
+  "executionId": "55555555-5555-4555-8555-555555555555",
+  "productId": "11111111-1111-4111-8111-111111111111",
+  "releaseId": "22222222-2222-4222-8222-222222222222",
+  "packageHash": "<exact installed ZIP SHA-256, 64 lowercase hex characters>",
+  "runtimeSessionId": "66666666-6666-4666-8666-666666666666",
+  "runtimePublicKey": "<Runtime RSA-3072 SPKI DER, canonical standard Base64>",
+  "runtimeKeyThumbprint": "<SHA-256 of that SPKI DER, 64 lowercase hex characters>",
+  "previousLeaseFamilyId": null
+}
+```
+
+POST `{{backend-base-url}}/execution-authorizations` with `Authorization: Bearer
+{{backend-access-token}}` and `Content-Type: application/json`. The JSON body limit
+is 32 KiB. There is no device list, packageRef/directory, launcherVersion, userId,
+entitlementId or caller-selected deadline/algorithm in this body. Unknown fields
+are rejected. `purpose` must be START and previousLeaseFamilyId must be null.
+
+### Consume the response and retry safely
+
+A newly committed request returns HTTP 201 with this global Backend wrapper:
+
+```json
+{
+  "data": {
+    "requestId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "executionId": "55555555-5555-4555-8555-555555555555",
+    "authorization": {
+      "lease": "<compact signed lease>",
+      "keyEnvelope": {
+        "releaseId": "22222222-2222-4222-8222-222222222222",
+        "algorithm": "RSA-OAEP-SHA256",
+        "runtimeSessionId": "66666666-6666-4666-8666-666666666666",
+        "runtimeKeyThumbprint": "<same Runtime key thumbprint>",
+        "encryptedKey": "<512-character standard Base64 ciphertext>"
+      },
+      "serverTime": "<UTC ISO timestamp>"
+    }
+  },
+  "statusCode": 201
+}
+```
+
+Unwrap `data` once and match requestId/executionId to the pending operation.
+Keep authorization in native RAM and later forward its exact value to the
+matching Runtime protected-start API when implemented. Do not decrypt it in
+Launcher, store it as installation metadata, log it or send it to the plaintext
+Development `/runs` endpoint. The HTTP response is `Cache-Control: no-store`.
+
+An identical committed retry returns HTTP/statusCode 200, the same signed lease
+and unchanged grant lifetime. OAEP randomness means encryptedKey may differ while
+opening to the same Release key. Do not compare ciphertext strings for identity.
+A dropped response does not mean the grant failed: retry the **identical body**,
+not a fresh requestId for the same execution. A retained requestId with changed
+fields conflicts. A fresh START requestId cannot replace an existing execution
+family, including an expired one. There is no automatic reauthorization fallback.
+
+| Result | Launcher behavior |
+| --- | --- |
+| 401 / missing or invalid Backend token | Use the existing sign-in/token-refresh flow; preserve the authorization operation identity for any retry. |
+| 403 / permission or Error.ExecutionAuthorizationDenied | Show access failure; require the relevant account/permission/access correction. Do not call Runtime start. |
+| 404 / Error.ProductPackageUnavailable | Exact Release/package metadata is unavailable, disabled or mismatched; do not silently switch Release or hash. |
+| 409 / Error.AuthorizationRequestConflict | Stop the changed/conflicting operation; do not allocate another START to bypass an existing family. |
+| 409 / Error.ExecutionAuthorizationExpired | Grant/remaining access is too short, replay expired or renewal cannot advance deadlines. See Backend renewal handling below; local renewal requires an unexpired owner; fresh reauthorization remains unavailable. |
+| 422 / strict validation or Error.InvalidRuntimePublicKey | Correct integration/preparation data; do not retry unchanged invalid input automatically. |
+| 503 / Error.ExecutionAuthorizationUnavailable | Reservation busy, disabled issuer or technical failure; bounded retry with the identical request, and show failure if it persists. |
+| 400 / malformed JSON; 413 / oversized JSON | Correct request construction/size. No authorization payload is returned. |
+
+Use existing Backend error parsing; these are Backend HTTP errors, not Runtime
+A6 envelopes. Do not depend on internal family/receipt fields in a public response.
+
+### Verify before connecting customer Run
+
+Start with the [unified protected Product manual test](protected_execution_manual_test.md)
+for signing/trust setup, real Customer/Release selection, Postman requests,
+DataGrip observations, failure cases and acceptance on Linux and Windows.
+
+For real preparation-to-authorization testing, use the Runtime response above
+and an entitled customer account. The Backend's
+[manual API acceptance](../../a2matex-backend/commerce_entitlement_execution/execution_authorization.md#manual-api-acceptance-after-implementation)
+also provides isolated tests. Its existing CLI prepare produces a
+readable synthetic request: paste only the inner data into Postman, not the CLI
+wrapper's userId. That tool discards its RSA private key, so its envelope cannot
+be used to run a Product. Automated Backend tests prove private-key opening;
+Runtime integration uses a genuine [Runtime preparation](#prepare-a-product-session).
+
+Check 201 followed by identical 200 replay, no-store, changed-body 409, missing
+auth/permission and denied access. Read one family/committed receipt in DataGrip
+using executionId/requestId. Never modify production access to create failures.
+Record safe statuses/IDs only. Continue with the protected-start instructions
+below and record actual Backend/device/native acceptance separately.
+
+## Start and control a Product run
+
+The initial protected run flow is available for integration testing. Use the
+[protected-execution manual walkthrough](protected_execution_manual_test.md) to
+prepare a real package/authorization and verify it in Postman before wiring UI.
+Runtime renewal submission is available. A later verified grant can release an
+authorization-budget hold; it preserves user Pause. Product SSE and fresh
+reauthorization are not available yet; ordinary Resume cannot revive an expired grant. Keep production
+rollout gated on the remaining lifecycle integration and native acceptance.
+
+### Submit one start intent
+
+After authenticated Runtime readiness, take the **inner** authorization object
+from Backend `data.authorization`. Keep it with the exact preparation's session,
+execution identity, installed root and per-device typed form values. Generate a
+third fixed UUID v4 for the start request; never generate a new one on Send/retry.
+
+```http
+POST {apiBaseUrl}/product-runs
+Authorization: Bearer <current Runtime local sessionToken>
+Content-Type: application/json
+X-A2MaTeX-Package-Directory: <same encoded products root used during preparation>
+```
+
+```json
+{
+  "requestId": "77777777-7777-4777-8777-777777777777",
+  "runtimeSessionId": "<prepared runtimeSessionId>",
+  "authorization": {
+    "lease": "<Backend data.authorization.lease>",
+    "keyEnvelope": {
+      "releaseId": "<Backend envelope releaseId>",
+      "algorithm": "RSA-OAEP-SHA256",
+      "runtimeSessionId": "<Backend envelope runtimeSessionId>",
+      "runtimeKeyThumbprint": "<Backend envelope runtimeKeyThumbprint>",
+      "encryptedKey": "<Backend envelope encryptedKey>"
+    },
+    "serverTime": "<Backend data.authorization.serverTime>"
+  },
+  "devices": [
+    { "adbSerial": "192.168.240.112:5555", "inputs": {} }
+  ]
+}
+```
+
+Replace the placeholders and example serial with actual values. Inputs are the
+form's typed JSON object, separately supplied for **every** selected device.
+Use `{}` only when the package schema permits it. Do not include packageRef,
+executionId, productId, customer token, workflow IR, concurrency or plaintext key.
+No query parameters are accepted. The request body is bounded to 4 MiB; internal
+IR-plus-input budgets also apply. There is no arbitrary selected-device ceiling.
+
+**201** means the whole selection was durably admitted and transferred to the
+owned engine. It returns immediately with ProductSnapshot; it does not wait for
+Android work to finish. Its `runGroup.id` equals the prepared executionId.
+A very short workflow may already be terminal in the returned snapshot.
+
+**200** on start is saved replay: the original admitted group/result is returned,
+without decryption, preflight or redispatch. Retry only the retained start ID.
+After strict transport validation, other changed well-formed body values do not
+create a replacement execution. The normalized directory must still match its
+stored fingerprint; changed root is 409. Replay works after session expiry,
+package removal and process replacement, using the **new process's local token**.
+A recovered unfinished old run is INTERRUPTED, never automatically resumed.
+
+A known rejected fresh admission destroys this pipeline's pending material;
+correct it using an explicit fresh prepare → authorize → start intent. A 500 or
+lost response may follow commit: first retry the original saved start ID. Do not
+mint new intent IDs because the outcome is uncertain. A second active run yields
+409 RUNTIME_BUSY. One unavailable device rejects the whole selection.
+
+### Poll a safe snapshot
+
+Probe actual readiness before each request, then use:
+
+- `GET {apiBaseUrl}/product-runs/active`: current RUNNING/PAUSED Product group;
+  404 when no Product is active, including when a Development group owns the slot.
+- `GET {apiBaseUrl}/product-runs/{runGroupId}`: live or retained Product result;
+  404 for an unknown or Development group.
+
+Both return 200 ProductSnapshot with exactly these fields:
+
+| Field | Meaning |
+| --- | --- |
+| cursor | Current committed execution watermark, a decimal string. |
+| runGroup | ID, original start requestId, status, timestamps and summary counts. |
+| deviceExecutions | ID, selected adbSerial, status and timestamps, plus null/fixed safe terminalError. No nextNodeId or node output. |
+| product | productId, releaseId, version and encrypted packageHash. |
+| authorization | executionId, state, runtimeSessionId, leaseFamilyId, sequence, refreshAfter and expiresAt. No lease/envelope/key. |
+
+The authorization state is ACTIVE, RENEWAL_REQUIRED, settled EXPIRED or ENDED.
+RENEWAL_REQUIRED permits attempts whose full timeout still fits. A budget hold
+pauses the group. At hard expiry work is fenced, safe state is paused and the
+graph is released; ordinary Resume cannot bypass it. During expiry settlement a
+snapshot can return safe 503 rather than prematurely reporting EXPIRED. Terminal
+execution status is authoritative for completion; authorization ENDED alone is
+not a success result. A forced uncertain mid-command expiry can stop Runtime;
+readiness/process replacement and recovery rules then apply.
+
+The initial snapshot authorization is a live projection; its cursor is not an
+acknowledgement of a new durable authorization event. The dedicated authorization
+read and Product event stream are later integrations. Poll Product snapshots for
+now. Development `/events` deliberately emits no Product rows.
+
+### Pause, Resume and Cancel
+
+```http
+POST {apiBaseUrl}/product-runs/{runGroupId}/actions
+Authorization: Bearer <current Runtime local sessionToken>
+Content-Type: application/json
+```
+
+```json
+{ "action": "PAUSE" }
+```
+
+Replace action with RESUME or CANCEL as needed. Body has exactly that one field.
+Directory is optional on reads/actions; if supplied its encoding must be valid,
+but no installed path/file is opened to monitor or cancel.
+
+| Response | UI behavior |
+| --- | --- |
+| 202 + ProductSnapshot | Action accepted, still settling. Poll until the actual target status; do not treat 202 as completed pause/cleanup. |
+| 200 + ProductSnapshot | Already achieved, or action has reached its supported idempotent target. |
+| 409 `{error,snapshot}` | Conflicting pending action/state; render the safe snapshot. AUTHORIZATION_EXPIRED requires future reauthorization, not another ordinary Resume. |
+| 404 | Unknown/cross-kind group. Reconcile selected run identity. |
+| 500 / connection loss | Acceptance may already have happened. Reconcile the same group/action; do not automatically start a replacement run. |
+
+Pause lets accepted work reach safe checkpoints and keeps authorization aging.
+Resume preserves committed progress and variables while the grant still permits
+work; it cannot clear budget/expiry holds. Cancel also works on a parked expired
+live group, releases retained RAM, commits cancellation and keeps Runtime alive.
+Owner UI shutdown still uses private process control and exits Runtime.
+
+All errors are A6 with fixed safe messages and retryable=false for this flow.
+Handle invalid public transport (400/413), local token (401), root/request
+conflict or busy/unavailable session (409), invalid authorization/package/input
+(422), persistence uncertainty (500), and disabled/unavailable Product execution
+(503). Never parse private cryptographic findings from the error message.
+
+Do not use Development reads/actions/history/artifact routes as a fallback:
+Product identities return 404 there; a Development POST replay collision returns
+409. Customer step/output/artifact inspection is not part of this API. Existing
+Development monitoring and controls retain their behavior for Development runs.
+
+## Renew Backend authorization
+
+Backend supports `POST /execution-authorizations/{leaseFamilyId}/renew` under its
+configured prefix. Use Customer Bearer, no local-directory header, and exactly
+`{requestId, executionId, runtimeSessionId, currentLeaseId, sequence}`. Get the
+family/current lease ID/sequence from the latest signed Backend grant you retain;
+sequence is the current JSON integer, not the requested next version. This route
+has its own permission. Keep the request ID and body fixed for lost-response retry.
+
+A new grant returns 201, identical current replay returns 200. The wrapped data
+contains requestId, executionId and `authorization: {lease, serverTime}` with no
+key envelope. Preserve execution/package/session/key binding. On success retain
+the new lease ID/sequence/deadlines. Do not replace replay's old base values;
+use the latest base only for a new intentional renewal with a new request ID.
+Early budget-driven renewal is allowed if both deadlines can advance. Current
+access and exact Release eligibility are checked again. A stale base is 409
+AuthorizationRequestConflict. Expired or nonadvancing deadlines are 409
+ExecutionAuthorizationExpired; the latter can occur before local expiry at an
+access cap. Retry 503 only within a bounded policy using the identical intent.
+
+### Apply a renewed grant to Runtime
+
+Obtain Backend renewal first, then probe the owned Runtime's authenticated
+`runtime-info` before this separate local operation. Keep the same live process,
+runGroupId and runtimeSessionId. No new package read, preparation, key envelope,
+input collection or start request is needed. Runtime makes no Backend call.
+
+```http
+POST {apiBaseUrl}/product-runs/{runGroupId}/authorization/renew
+Authorization: Bearer {localSessionToken}
+Content-Type: application/json
+```
+
+```json
+{
+  "requestId": "<fresh fixed local submission UUID v4>",
+  "runtimeSessionId": "<original prepared session UUID>",
+  "authorization": {
+    "lease": "<Backend data.authorization.lease>",
+    "serverTime": "<Backend data.authorization.serverTime>"
+  }
+}
+```
+
+Send exactly these fields, no query, wrapper, envelope or Backend Bearer token.
+The actual body limit is 32 KiB. The package-directory header is optional and
+only normalized if supplied; a moved/removed installation does not block renewal.
+Do not add package identity/hash, launcherVersion or devices to this request.
+
+A new accepted grant and an exact saved current retry both return **200 OK**,
+`Cache-Control: no-store`, and the bare object below:
+
+```json
+{
+  "executionId": "<same runGroupId>",
+  "state": "ACTIVE",
+  "runtimeSessionId": "<same prepared session UUID>",
+  "leaseFamilyId": "<same Backend family UUID>",
+  "sequence": 2,
+  "refreshAfter": "<signed UTC timestamp with milliseconds>",
+  "expiresAt": "<signed UTC timestamp with milliseconds>"
+}
+```
+
+This confirms authorization, not workflow completion or a Resume command. Use
+Product snapshots to observe execution status. A user-paused group remains
+PAUSED; only an authorization-budget hold may clear after original workers join,
+fresh next-node budgets fit and required checkpoint writes are acknowledged.
+A short extension can still leave the workflow held. Existing in-flight actions
+retain their original timeout and are never replayed because of renewal.
+
+Keep Backend renewal intent and Runtime submission intent separately in native
+RAM. Freeze the local UUID, route, session and exact compact lease for retries.
+Diagnostic serverTime may change without changing retry identity. Do not mint a
+new local UUID on timeout, 503, connection loss or uncertain commit. Probe
+readiness again, retry the saved submission and reconcile Product snapshots.
+Keep the latest Backend-issued grant separate from the latest Runtime-accepted
+view until local submission succeeds. Backend issuance alone grants no extra
+execution time to the local owner.
+
+An exact current receipt can return EXPIRED or ENDED after expiry, stop or
+process replacement. It is history and never restores permission. A fresh local
+UUID carrying the exact current grant records one no-op binding without resetting
+timers. A superseded saved receipt conflicts. A later higher sequence may skip
+intermediate grants if all signed bindings and advancing deadlines remain valid.
+
+| Local result | Launcher behavior |
+| --- | --- |
+| 400 INVALID_REQUEST / 413 PAYLOAD_TOO_LARGE | Fix transport/body; unknown/duplicate fields, invalid IDs/timestamp and envelope are rejected. |
+| 401 UNAUTHORIZED | Reconcile the actual owned Runtime and its current local credential. Never use Customer Bearer here. |
+| 404 RESOURCE_NOT_FOUND | Unknown/Development target; reconcile selected Product run. |
+| 409 IDEMPOTENCY_CONFLICT | UUID reused for changed route/session/token, or receipt superseded. Do not silently mutate or resend that intent with different data. |
+| 409 RUNTIME_BUSY | Another renewal is still owned. Retain intent and retry after bounded reconciliation. |
+| 409 AUTHORIZATION_EXPIRED | Old live grant reached hard expiry; renewal/ordinary Resume cannot revive it. Fresh-session recovery is a separate future integration. |
+| 409 INVALID_EXECUTION_STATE | Fresh mutation targets ended work; display retained result. |
+| 422 AUTHORIZATION_INVALID | Signed grant invalid, stale or bound to another identity/session/trust domain. Keep old deadline; show failure. |
+| 503 INTERNAL_ERROR | Required subsystem/commit-to-live projection is temporarily unavailable. Bounded same-intent retry and readiness/snapshot reconciliation. |
+| 500 PERSISTENCE_FAILED | Confirmed authority is uncertain; preserve intent, reconcile process/history and show failure. Do not assume an extended lifetime or start another run automatically. |
+
+Renewal changes safe provenance independently of execution events. A snapshot
+cursor can remain unchanged while sequence/deadlines advance; never discard those
+fields solely because the cursor matches a prior poll. Dedicated authorization
+reads, Product SSE and automatic scheduling signals are a later integration.
+Use [the existing renewal manual checks](protected_execution_manual_test.md#appendix-f-renew-authorization-and-apply-it-to-runtime)
+for Postman requests, database evidence and acceptance on Linux and Windows.
 
 ## Existing run diagnostics
 

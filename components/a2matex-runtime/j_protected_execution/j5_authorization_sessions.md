@@ -168,6 +168,11 @@ Binding excludes private key/snapshot buffers. All its fields use `json:"-"`.
 `Lookup` returns a defensive value copy only for a currently pending session.
 Binding lookup is not authorization and does not reserve consumption.
 
+J10 adds a JSON-hidden `Replayed bool` to Prepared as per-call metadata: false
+for new publication, true on the returned copy of an identical pending replay.
+The stored original public receipt remains unchanged. HTTP uses it for 201/200;
+public response fields, session identity, fingerprint and lifetime are unchanged.
+
 ## 3. Identity and package binding
 
 `Start` creates a cryptographically random, internal owner-generation UUID and
