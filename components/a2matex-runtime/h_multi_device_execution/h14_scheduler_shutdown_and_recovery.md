@@ -248,10 +248,10 @@ prove process ownership/restart behavior.
 The process fixture must:
 
 1. Create its own state/runtime directories and absolute controlled ADB executable.
-   Set `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and
-   `A2MATEX_RUNTIME_ADB_EXECUTABLE_PATH` on Linux children; use isolated
-   `LOCALAPPDATA` for native Windows storage checks. Keep these overrides on the
-   child only. Never touch the user's live DB, Documents/platform-tools,
+   Set `XDG_STATE_HOME` and `XDG_RUNTIME_DIR` on Linux children; use isolated
+   `LOCALAPPDATA` for native Windows storage checks. Write `adb.executable_path`
+   into a private YAML file and pass it with `--config`. Keep these overrides on
+   the child only. Never touch the user's live DB, Documents/platform-tools,
    credentials or running emulator configuration.
 2. Inherit only the correct command/readiness pipe ends. Close the parent's
    duplicate child ends; keep retained ends out of unrelated subprocesses so EOF

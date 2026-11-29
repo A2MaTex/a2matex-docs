@@ -705,11 +705,14 @@ Run these checks against the Studio implementation before handoff.
 
 Build Runtime with `make build` in its repository so its embedded version meets
 workflow requirements. Stop a standalone instance holding the same store lock.
-The Studio development resolver uses the sibling bin/a2matex-runtime. From the
-Studio shell, if using the documented Linux ADB installation:
+The Studio development resolver uses the sibling bin/a2matex-runtime. Configure
+`adb.executable_path` in a trusted Runtime YAML file and have Studio pass
+`--config <absolute-path>` alongside the owner pipes and allocated listen address.
+The current Studio process manager does not yet pass this flag; YAML-backed ADB
+overrides require that integration before these live-device checks. A correctly
+bundled ADB can still use the default resolver. From the Studio shell:
 
 ```bash
-export A2MATEX_RUNTIME_ADB_EXECUTABLE_PATH="$HOME/Documents/platform-tools/adb"
 npm run dev:desktop
 ```
 

@@ -469,14 +469,13 @@ processes that own the listener/store. Build a compatible binary with
 `make build VERSION=0.1.0`; the current default `0.0.0-dev` is intentionally
 rejected by G1. Do not use a request field to bypass the build-version gate.
 
-For Linux, from the Runtime repository root, the implementation acceptance
-command will be:
+For Linux, set `adb.executable_path` in `configs/config.yaml` to the absolute
+Platform Tools executable path. From the Runtime repository root, run:
 
 ```bash
 make build VERSION=0.1.0
 XDG_STATE_HOME="$PWD/test_demo/g14-manual-state" \
-A2MATEX_RUNTIME_ADB_EXECUTABLE_PATH="$HOME/Documents/platform-tools/adb" \
-./bin/a2matex-runtime
+./bin/a2matex-runtime --config configs/config.yaml
 ```
 
 This selects the readable test database

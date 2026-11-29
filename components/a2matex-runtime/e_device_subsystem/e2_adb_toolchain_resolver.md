@@ -39,14 +39,14 @@ sets the source order.
 ## 2. Runtime configuration
 
 E2 adds two optional settings through the existing Runtime configuration
-loader. Use the established environment-over-YAML precedence. These are local
+loader. Configure them in the explicitly selected YAML file. These are local
 operator settings. Studio and Launcher supply neither the executable path
 nor its arguments through a Local API request.
 
-| YAML key | Environment variable | Default and validation |
-|---|---|---|
-| `adb.executable_path` | `A2MATEX_RUNTIME_ADB_EXECUTABLE_PATH` | Empty means no override. A supplied value must be an absolute file path. On Windows it must name an `.exe`. |
-| `adb.allow_path_fallback` | `A2MATEX_RUNTIME_ADB_ALLOW_PATH_FALLBACK` | `false`. Developers explicitly enable it when using Platform Tools from `PATH`. |
+| YAML key | Default and validation |
+|---|---|
+| `adb.executable_path` | Empty means no override. A supplied value must be an absolute file path. On Windows it must name an `.exe`. |
+| `adb.allow_path_fallback` | `false`. Developers explicitly enable it when using Platform Tools from `PATH`. |
 
 ```yaml
 adb:

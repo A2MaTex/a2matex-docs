@@ -710,15 +710,19 @@ trusted Runtime startup configuration; Backend private signing keys never do.
 ```yaml
 production:
   authorization_enabled: true
-  verification_keys:
-    execution-test: |
-      -----BEGIN PUBLIC KEY-----
-      <deployment-approved Ed25519 SPKI public key>
-      -----END PUBLIC KEY-----
+  verification_key_files:
+    execution-test: keys/execution-test.public.pem
   clock_skew: 30s
 ```
 
-The placeholder is not a usable key. The kid must match Backend issuance exactly,
+`verification_key_files` maps exact signing IDs to Ed25519 SPKI PUBLIC KEY PEM
+files. Relative paths resolve from the selected configuration file's directory;
+files are read once at startup. Legacy inline `verification_keys` remains supported,
+but nonempty inline and file maps cannot be combined. See the
+[Backend key setup guide](../../../../a2matex-be/docs/execution-authorization-setup.md).
+
+
+The kid must match Backend issuance exactly,
 including case. The production section supports YAML/JSON config files. Supply
 `--config <trusted-path>` alongside the existing owner-pipe arguments in Launcher's
 native spawn command. For standalone Postman testing the same option works on
@@ -739,13 +743,12 @@ These are standalone manual-test launches; the installed Windows executable path
 comes from packaging. Launcher itself keeps the owner pipes and app-close cleanup
 described in the native process guide.
 
-The corresponding environment variables are
-`A2MATEX_RUNTIME_PRODUCTION_AUTHORIZATION_ENABLED` (`true`/`false`),
-`A2MATEX_RUNTIME_PRODUCTION_CLOCK_SKEW` (`0s`–`30s`), and
-`A2MATEX_RUNTIME_PRODUCTION_VERIFICATION_KEYS` (a JSON object mapping exact kid to
-PEM string, with newlines JSON-escaped). Nonempty environment settings override
-file settings. Other existing config formats can still be used without a
-production section, using these environment settings for production trust.
+Runtime reads Production settings only from the selected YAML/JSON file.
+It does not load `.env` files or apply `A2MATEX_RUNTIME_*` environment overrides.
+Move prior deployment environment settings into `production` and pass `--config`
+when spawning the child. Configuration is loaded once; restart Runtime after
+changing the file. Only YAML (`.yaml`, `.yml`) and JSON (`.json`) configuration
+files are accepted.
 
 Preparation is disabled by default: a valid request returns 503 INTERNAL_ERROR;
 J4 inspection and Development APIs remain usable. Invalid **enabled** trust is a

@@ -585,11 +585,13 @@ encryptedKey values on retry. Never cache/persist ciphertext just to reproduce i
 | --- | --- |
 | `EXECUTION_AUTHORIZATION_ENABLED` | Boolean, default false; disabled issuer returns safe unavailable |
 | `EXECUTION_LEASE_SIGNING_KEY_ID` | Active `kid`, 1–64 ASCII letters/digits/dot/underscore/hyphen |
-| `EXECUTION_LEASE_SIGNING_KEYS` | Secret JSON map of valid kid to Ed25519 PKCS8 PRIVATE KEY PEM; active key must exist |
+| `EXECUTION_LEASE_SIGNING_KEY_FILES` | JSON map of valid kid to readable Ed25519 PKCS8 PRIVATE KEY PEM file paths, relative to Backend working directory or absolute; active key must exist |
 | `EXECUTION_LEASE_DURATION_SECONDS` | Integer 2–604800, default 1800 |
 | `EXECUTION_LEASE_RENEWAL_LEAD_SECONDS` | Integer 1 through configured duration minus one, default 600 |
 
-Validate once at enabled issuer startup. Reject wrong key type, malformed/duplicate key IDs and missing active key. Disabled authorization must not require signing secrets to run ordinary Backend modules or package downloads. Enabling invalid configuration fails startup rather than producing unsigned grants. Named constants hold fixed wire limits, algorithm/type, timestamp/sequence bounds and receipt policy; service bodies contain no unexplained numbers.
+See the [Backend setup guide](../../../../a2matex-be/docs/execution-authorization-setup.md) for file provisioning and Runtime public trust. Remove the obsolete inline `EXECUTION_LEASE_SIGNING_KEYS` env setting.
+
+Read PEM files and validate once at enabled issuer startup. Reject wrong key type, malformed/duplicate key IDs and missing active key. Disabled authorization must not require signing secrets to run ordinary Backend modules or package downloads. Enabling invalid configuration fails startup rather than producing unsigned grants. Named constants hold fixed wire limits, algorithm/type, timestamp/sequence bounds and receipt policy; service bodies contain no unexplained numbers.
 
 Keys belong to normal secret provisioning. This specification changes no `.env`, commits no private key and adds no customer key-management endpoint. Retain previous private signing keys while current retained grants require replay, and corresponding Runtime public trust through served grant/retry lifetimes. Never replace key material under an existing kid. Deploy Runtime trust for a new kid before Backend starts signing with it. The issuer does not download trust or accept a caller's verification key.
 

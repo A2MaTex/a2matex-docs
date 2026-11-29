@@ -49,6 +49,10 @@ sequenceDiagram
 
 `--listen-address` is optional and defaults to `127.0.0.1:6810` in the
 default configuration. An override must be a loopback IP and a nonzero port.
+Pass `--config <trusted-absolute-yaml-path>` in the same argument array when
+deployment settings such as ADB or Production trust are required. Runtime does
+not read application environment overrides or load `.env` files. Without
+`--config`, only built-in defaults and supported CLI overrides apply.
 On Linux, pass the child descriptors through the process spawn API. The Runtime
 repo's Linux acceptance harness is
 `internal/discovery/testdata/managed_parent.py`. On Windows, the executable is
@@ -569,21 +573,21 @@ the compiled workflow's version/handlers, and see every selected device READY.
 Studio first compiles the captured graph/schema and refreshes device selection;
 admission still performs its own fresh device-readiness check.
 
-For manual Linux testing from the Runtime repository root:
+For manual Linux testing, set `adb.executable_path` in `configs/config.yaml`
+to the absolute Platform Tools path, then from the Runtime repository root:
 
 ```bash
 make build VERSION=0.1.0
-A2MATEX_RUNTIME_ADB_EXECUTABLE_PATH="$HOME/Documents/platform-tools/adb" \
-./bin/a2matex-runtime
+./bin/a2matex-runtime --config configs/config.yaml
 ```
 
-For Windows PowerShell, use the installed Windows platform-tools directory:
+For Windows PowerShell, set the YAML path to the installed Windows
+`platform-tools\adb.exe` before launching:
 
 ```powershell
 New-Item -ItemType Directory -Force .\bin | Out-Null
 go build -buildvcs=false -ldflags "-X github.com/A2MaTex/a2matex-runtime/internal/buildinfo.Version=0.1.0" -o .\bin\a2matex-runtime.exe .\cmd\agent
-$env:A2MATEX_RUNTIME_ADB_EXECUTABLE_PATH = Join-Path $HOME 'Documents\platform-tools\adb.exe'
-.\bin\a2matex-runtime.exe
+.\bin\a2matex-runtime.exe --config .\configs\config.yaml
 ```
 
 These are standalone examples. Desktop integration uses the [managed launch](#start-the-child),

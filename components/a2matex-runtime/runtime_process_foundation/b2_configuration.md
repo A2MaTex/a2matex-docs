@@ -21,7 +21,7 @@ their owning phases when those settings have consumers.
 shutdown_timeout: 10s
 
 http:
-  listen_address: 127.0.0.1:8765
+  listen_address: 127.0.0.1:6810
   read_header_timeout: 5s
   read_timeout: 10s
   write_timeout: 30s
@@ -41,7 +41,7 @@ loaded runtime file.
 | Key | Default | Accepted value | Consumer |
 |---|---:|---|---|
 | `shutdown_timeout` | `10s` | Go duration from `1s` through `1m` | B3 supervisor |
-| `http.listen_address` | `127.0.0.1:8765` | Numeric loopback IP and non-zero port | B6 HTTP server |
+| `http.listen_address` | `127.0.0.1:6810` | Numeric loopback IP and non-zero port | B6 HTTP server |
 | `http.read_header_timeout` | `5s` | Go duration from `1s` through `30s` | B6 HTTP server |
 | `http.read_timeout` | `10s` | Go duration from `1s` through `2m` | B6 ordinary requests |
 | `http.write_timeout` | `30s` | Go duration from `1s` through `2m` | B6 ordinary responses |
@@ -76,7 +76,7 @@ Changing the next run's selection does not restart Runtime.
 Remove the former `execution.max_concurrent_devices` section from local YAML:
 strict unknown-key rejection remains in force. The former
 `A2MATEX_RUNTIME_EXECUTION_MAX_CONCURRENT_DEVICES` is unregistered and has no
-effect. Other B2 settings and precedence are unchanged. See the
+effect, as do all former application environment overrides. See the
 [H2 contract](../h_multi_device_execution/h2_bounded_queue_and_worker_slots.md).
 
 ## 4. Sources and precedence
@@ -84,9 +84,8 @@ effect. Other B2 settings and precedence are unchanged. See the
 The resolved value order is:
 
 1. supported command-line overrides;
-2. `A2MATEX_RUNTIME_*` environment variables;
-3. an explicitly supplied YAML file;
-4. built-in defaults.
+2. an explicitly supplied YAML file;
+3. built-in defaults.
 
 The supported flags remain:
 
@@ -99,18 +98,15 @@ The supported flags remain:
 When `-config` is absent, Runtime does not search the working directory and
 does not load a file. When it is present, a missing, unreadable, malformed, or
 invalid file is fatal. Relative paths are resolved from the process working
-directory.
+directory. Only YAML (`.yaml`, `.yml`) and JSON (`.json`) files are accepted.
 
-Environment variables replace nested dots with underscores, for example:
-
-```text
-A2MATEX_RUNTIME_SHUTDOWN_TIMEOUT=15s
-A2MATEX_RUNTIME_HTTP_LISTEN_ADDRESS=127.0.0.1:9000
-A2MATEX_RUNTIME_LOGGING_LEVEL=debug
-```
-
-An empty environment value is treated as unset. Configuration is loaded once
-at startup; B2 does not implement file watching or live reload.
+Runtime does not load `.env` files or read `A2MATEX_RUNTIME_*` environment
+overrides. Move application settings into YAML. OS conventions such as `PATH`,
+`XDG_*` and `LOCALAPPDATA` remain available for tool discovery and user directories.
+`make run` explicitly selects `configs/config.yaml`; use `make run CONFIG=<path>`
+to select another YAML file. Managed clients must pass `--config <path>` themselves.
+Configuration is loaded once at startup; B2 does not implement file watching or
+live reload.
 
 ## 5. Validation and safety
 
@@ -151,9 +147,10 @@ Implementation:
 5. update the example configuration and README; and
 6. add focused table-driven configuration tests.
 
-The tests should cover defaults, every precedence layer, nested environment
-keys, strict unknown-key rejection, explicit-file failures, all enum values,
-duration boundaries, and accepted/rejected listener addresses.
+The tests should cover defaults, CLI-over-file precedence, ignored application
+environment overrides, rejected `.env`/unsupported file formats, strict unknown-key
+rejection, explicit-file failures, all enum values, duration boundaries, and
+accepted/rejected listener addresses.
 
 The implemented tests cover only B2 configuration behavior; they do not test
 B3–B6 behavior.

@@ -310,34 +310,34 @@ Illustrative config for the existing `--config <path>` option:
 ```yaml
 production:
   authorization_enabled: true
-  verification_keys:
-    execution-test: |
-      -----BEGIN PUBLIC KEY-----
-      <public Ed25519 SPKI bytes supplied by the Backend/deployment owner>
-      -----END PUBLIC KEY-----
+  verification_key_files:
+    execution-test: keys/execution-test.public.pem
   clock_skew: 30s
 ```
 
+`verification_key_files` maps exact signing IDs to Ed25519 SPKI PUBLIC KEY PEM
+files. Relative paths resolve from the selected configuration file's directory;
+files are read once at startup. Legacy inline `verification_keys` remains supported,
+but nonempty inline and file maps cannot be combined. See the
+[Backend key setup guide](../../../../a2matex-be/docs/execution-authorization-setup.md).
+
+
 The production section is loaded from YAML/JSON files while preserving exact
 case-sensitive signing kid names; Viper normally lowercases nested map keys.
-Other existing config formats remain supported without a production section,
-with production trust supplied by the environment. Empty environment strings
-retain existing Viper unset semantics; malformed file values still reject.
+Only YAML (`.yaml`, `.yml`) and JSON (`.json`) configuration files are accepted.
+Production trust must be supplied through the selected file;
+application environment overrides are ignored. Malformed file values still reject.
 The already required yaml.v3 module supplies this typed section decode; no new
 dependency or separate configuration source is installed.
 
-The placeholder is not a usable key. Use a deployment-approved public key or a
+Use a deployment-approved public key or a
 clearly synthetic test key; never copy Backend private signing keys into Runtime.
 No real config/env file or deployed trust is changed by spec creation.
 
-Keep existing config precedence: explicit applicable CLI override, environment,
-file, then defaults. New scalar environment names are
-A2MATEX_RUNTIME_PRODUCTION_AUTHORIZATION_ENABLED and
-A2MATEX_RUNTIME_PRODUCTION_CLOCK_SKEW. If the key map is supplied through
-A2MATEX_RUNTIME_PRODUCTION_VERIFICATION_KEYS, decode a JSON object of string kid
-to PEM string explicitly; do not assume AutomaticEnv converts JSON into a map.
+Config precedence is explicit applicable CLI override, file, then defaults.
+No environment variable can enable authorization, replace trust or change skew.
 Reject malformed/duplicate map entries and nonstring values without echoing the
-payload. File and environment paths must produce the same typed map/J6 policy.
+payload. File loading must preserve the typed map/J6 policy.
 
 Preserve strict unknown-field decoding. Do not accept arbitrary coercions such as
 a string-valued YAML authorization_enabled. Viper map-section handling must not
@@ -454,7 +454,7 @@ are absent from request and startup payload logs.
 | internal/api/productsessions/handler.go | Strict bounded decode, availability gate, Prepare call, 201/200 selection and fixed errors. No execution logic. |
 | internal/api/router.go | Add POST `/product-sessions` inside the current grouped prefix; inject the handler. |
 | internal/services/productsession/preparation.go | JSON-hidden per-call Replayed metadata and correct replay branch; preserve existing session algorithms. |
-| internal/config/config.go and focused production.go | Typed production fields/defaults and strict file/env loading/validation. No second loader. |
+| internal/config/config.go and focused production.go | Typed production fields/defaults and strict YAML/JSON loading/validation. Application environment overrides are ignored. No second loader. |
 | cmd/agent/product.go | Small J6/J5 composition providers; no business orchestration or Backend HTTP client. |
 | cmd/agent/wire.go and generated wire_gen.go | Bind the single Preparer/service/verifier and handler; regenerate through `make wire`, never hand-edit generated output. |
 | internal/supervisor/supervisor.go | Optional named session component in established lifecycle order; reuse owner cancellation/rollback. |
@@ -523,7 +523,7 @@ retain a small actual-service/package/agent path to verify composition.
 | J10-06 | Hash/form identity | Correct installed hash succeeds; changed ZIP/hash mismatch gives generic 422. No comparison to newest Backend Release or forced upgrade. |
 | J10-07 | HTTP errors/privacy | Every approved internal error maps to the table; all retryable flags are false; no validation/snapshot/path/key/token fields or payload logs. |
 | J10-08 | Disabled configuration | Defaults keep preparation 503 with no RSA/reaper work; J4 and Development routes remain functional. Malformed transport still rejects normally. |
-| J10-09 | Enabled configuration | File/env booleans, key-map JSON and duration load strictly with correct precedence. Valid J6 trust composes once; unknown fields, bad types/keys/skew fail before HTTP/readiness. No fixture trust is compiled into the build. |
+| J10-09 | Enabled configuration | File booleans, key maps and duration load strictly; application environment overrides are ignored. Valid J6 trust composes once; unknown fields, bad types/keys/skew fail before HTTP/readiness. No fixture trust is compiled into the build. |
 | J10-10 | Reauthorization boundary | Exact REAUTHORIZE shape accepted for decoding; fresh otherwise-valid intent rejects through nil source without package/key work. User PAUSED/SQLite alone cannot enable it. |
 | J10-11 | Replay/resource failures | Same retained ID with changed selection conflicts; in-progress/capacity busy and expired/consumed/failed receipts remain unavailable as J5 defines. Adapt existing J5 tests to assert per-call metadata separately from public equality. |
 | J10-12 | Cancellation/response loss | Request/owner cancellation cannot publish a false success; generation epilogue cleans candidates. Lost write after publication retains replayable pending identity instead of deleting it. |
@@ -572,8 +572,9 @@ single J5 service. New publication is 201; confirmed pending replay is 200 with
 identical public JSON. J5's replay indicator is JSON-hidden and per-call only.
 
 Production settings load through the existing configuration path. Exact signing
-kid spelling is preserved for YAML/JSON and environment key maps; malformed types,
-duplicate settings and invalid enabled trust fail before HTTP readiness. A J6
+kid spelling is preserved for YAML/JSON key maps; application environment overrides
+are ignored. Malformed types, duplicate settings and invalid enabled trust fail
+before HTTP readiness. A J6
 verifier is created once and retained by composition. Disabled preparation has
 no running session component/reaper and does not disable J4/Development APIs.
 Enabled product_sessions starts before HTTP and is joined through the established
@@ -583,7 +584,7 @@ owner shutdown/rollback path. No new library, migration or Backend call was adde
 | --- | --- |
 | `internal/api/productsessions_test.go` | 201/200 and exact nine-field public shape; strict auth/transport/nested duplicate/selection/body limits; all public error mappings and privacy; disabled precedence; cancellation and REAUTHORIZE wire forwarding. |
 | Existing J5 replay test | New/replay metadata differs while public fields, key/IDs/deadline and verification/generation counters remain unchanged. Existing session cancellation/capacity/cleanup tests also pass. |
-| `internal/config/production_test.go`, `cmd/agent/product_test.go` | Defaults, file/env precedence, case-sensitive/dotted kid preservation, malformed/duplicate/null rejection, safe errors, disabled trust and valid/invalid enabled J6 composition. |
+| `internal/config/config_test.go`, `internal/config/production_test.go`, `cmd/agent/product_test.go` | Defaults, CLI/file precedence, ignored application environment, case-sensitive/dotted kid preservation, malformed/duplicate/null rejection, safe errors, disabled trust and valid/invalid enabled J6 composition. |
 | `internal/supervisor/product_sessions_test.go` | Optional component placement before HTTP and startup rollback that joins the real J5 service; disabled/unavailable state is preserved. |
 | `TestJ10ProductSessionAgentAcceptance` | Actual managed Linux child with synthetic Ed25519 trust and a real encrypted package: inspection when disabled, new/replayed preparation, same-child replay after file removal, renamed package/sibling file, conflict/hash/missing-file errors, unsupported REAUTHORIZE, fresh child/key/local Bearer after replacement, owner EOF/intentional stop and invalid enabled trust without readiness. No Backend/Android is needed. |
 | SQLite observation | The built-agent test seeds terminal execution/attempt/event history first and compares all run/device/attempt/event/artifact/stream rows before and after preparation, replay and owner shutdown. Retained history is unchanged. |

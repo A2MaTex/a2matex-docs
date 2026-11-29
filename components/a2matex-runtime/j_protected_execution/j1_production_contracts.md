@@ -136,7 +136,7 @@ The configuration handoff is fixed here; owning phases add loading/validation:
 | Runtime `production.verification_keys`                                              | Map of allowed kid to Ed25519 SPKI `PUBLIC KEY` PEM; no certificates, private keys or downloaded key locations; required when authorization is enabled      |
 | Runtime `production.clock_skew`                                                     | Go duration, default `30s`, from `0s` through `30s`; only future issuance/not-before tolerance, never expiry grace                                          |
 | Backend `EXECUTION_AUTHORIZATION_ENABLED`                                           | Boolean, default false; customer download and existing Backend modules do not require an enabled issuer                                                     |
-| Backend `EXECUTION_LEASE_SIGNING_KEY_ID` / `EXECUTION_LEASE_SIGNING_KEYS`           | Active kid and secret JSON map of kid to Ed25519 PKCS8 `PRIVATE KEY` PEM; retain old entries through receipt replay expiry; required when issuer is enabled |
+| Backend `EXECUTION_LEASE_SIGNING_KEY_ID` / `EXECUTION_LEASE_SIGNING_KEY_FILES`           | Active kid and JSON map of kid to Ed25519 PKCS8 `PRIVATE KEY` PEM file paths; retain old entries through receipt replay expiry; required when issuer is enabled |
 | Backend `EXECUTION_LEASE_DURATION_SECONDS` / `EXECUTION_LEASE_RENEWAL_LEAD_SECONDS` | Defaults 1800 / 600; duration 2–604800 and lead 1 through duration minus one                                                                                |
 
 Disabled issuer endpoints fail safely with 503. Enabled invalid configuration

@@ -861,121 +861,41 @@ the private signing key in Backend; Runtime receives only public verification
 trust. This signing key is different from Runtime's session RSA public key.
 
 Backend must have `EXECUTION_AUTHORIZATION_ENABLED=true`, an active
-EXECUTION_LEASE_SIGNING_KEY_ID present in EXECUTION_LEASE_SIGNING_KEYS, and its
+EXECUTION_LEASE_SIGNING_KEY_ID present in EXECUTION_LEASE_SIGNING_KEY_FILES, and its
 existing valid application configuration. Normal defaults are 1,800-second leases
 and a 600-second renewal lead. This guide does not need renewal to be implemented.
 
-### A.3 Optional isolated issuer: create a signing pair
+### A.3 Provision file-based signing keys
 
-Use this only when creating a disposable/local test issuer. It changes signing
-identity for the Backend process you start; it is not a rotation procedure for
-an existing shared deployment. Otherwise use A.2.
+Follow the [Backend signing-key setup guide](../../../../a2matex-be/docs/execution-authorization-setup.md).
+It creates an Ed25519 private PEM under Backend's `configs/keys` and the matching
+public PEM under Runtime's `configs/keys`, refusing to overwrite existing files.
+For an existing deployment, export/reuse its signing identity instead of generating
+new material. The guide also shows how to derive public trust from a private PEM.
 
-Save this readable script as `prepare-test-trust.mjs` in your test directory:
+### A.4 Configure the Backend and Runtime
 
-```javascript
-import assert from 'node:assert/strict';
-import { mkdirSync, existsSync, writeFileSync } from 'node:fs';
-import { resolve, join } from 'node:path';
-import { generateKeyPairSync, createPrivateKey, createPublicKey, randomUUID } from 'node:crypto';
+Configure the isolated Backend's environment using its private PEM path:
 
-const directory = resolve(process.argv[2]);
-const fresh = process.argv[3] === 'new';
-mkdirSync(directory, { recursive: true, mode: 0o700 });
-const runtimeFile = join(directory, 'runtime.json');
-const backendFile = join(directory, 'backend-signing-env.json');
-assert(!existsSync(runtimeFile), 'Choose a directory without an existing runtime.json');
-let kid, privateKey;
-if (fresh) {
-  assert(!existsSync(backendFile), 'Do not overwrite existing signing settings');
-  kid = 'manual-' + randomUUID();
-  ({ privateKey } = generateKeyPairSync('ed25519'));
-  const settings = {
-    EXECUTION_AUTHORIZATION_ENABLED: 'true',
-    EXECUTION_LEASE_SIGNING_KEY_ID: kid,
-    EXECUTION_LEASE_SIGNING_KEYS: JSON.stringify({
-      [kid]: privateKey.export({ format: 'pem', type: 'pkcs8' }),
-    }),
-    EXECUTION_LEASE_DURATION_SECONDS: '1800',
-    EXECUTION_LEASE_RENEWAL_LEAD_SECONDS: '600',
-  };
-  writeFileSync(backendFile, JSON.stringify(settings, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-} else {
-  kid = process.env.EXECUTION_LEASE_SIGNING_KEY_ID;
-  const keys = JSON.parse(process.env.EXECUTION_LEASE_SIGNING_KEYS || '{}');
-  assert(kid && keys[kid], 'Supply the actual issuer signing environment');
-  privateKey = createPrivateKey(keys[kid]);
-}
-assert.equal(privateKey.asymmetricKeyType, 'ed25519');
-const publicKey = createPublicKey(privateKey).export({ format: 'pem', type: 'spki' });
-writeFileSync(runtimeFile, JSON.stringify({ production: {
-  authorization_enabled: true, verification_keys: { [kid]: publicKey }, clock_skew: '30s',
-} }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-console.log('Public Runtime configuration:', runtimeFile);
-console.log('Signing kid:', kid);
-console.log(fresh ? 'Private Backend overrides created locally; do not print them.' : 'Existing signing identity preserved.');
+```dotenv
+EXECUTION_AUTHORIZATION_ENABLED=true
+EXECUTION_LEASE_SIGNING_KEY_ID=manual-lease-v1
+EXECUTION_LEASE_SIGNING_KEY_FILES='{"manual-lease-v1":"configs/keys/manual-lease-v1.private.pem"}'
+EXECUTION_LEASE_DURATION_SECONDS=1800
+EXECUTION_LEASE_RENEWAL_LEAD_SECONDS=600
 ```
 
-Run it with your real absolute paths. Linux example:
+Use the actual ID/path from provisioning. Backend paths resolve from its working
+directory. Remove the obsolete inline `EXECUTION_LEASE_SIGNING_KEYS` env field.
+The setup guide documents local and VPS installation, container read permissions
+and read-only mounts. Normal application DB/Redis/MASTER_KEY settings still apply.
+Do not run database migrations as part of key provisioning.
 
-```bash
-node /home/dino/.local/state/a2matex/manual-auth-test/prepare-test-trust.mjs /home/dino/.local/state/a2matex/manual-auth-test new
-```
-
-Windows example:
-
-```powershell
-node C:\Users\Admin\AppData\Local\a2matex\manual-auth-test\prepare-test-trust.mjs C:\Users\Admin\AppData\Local\a2matex\manual-auth-test new
-```
-
-Expected: runtime.json with public trust, and backend-signing-env.json with the
-matching private settings. The script prints paths/kid only, never the private key.
-
-The script also supports `existing` instead of `new` when the real issuer signing
-environment is supplied. From the Backend directory, if those settings live in
-its local `.env`, Node's `--env-file=.env` can load them for that invocation.
-This derives only runtime.json; do not run it against an unrelated environment
-and assume the resulting public key matches the server you are testing.
-
-After generation, add the actual adb.executable_path to runtime.json as in
-section 2.1 before launching Runtime; the helper generates public trust only.
-
-### A.4 Start the isolated Backend
-
-Skip this subsection when the deployment owner already configured the running
-Backend. For the optional new-key path, save `start-test-backend.mjs` locally:
-
-```javascript
-import { readFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
-
-const settings = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-const allowed = new Set([
-  'EXECUTION_AUTHORIZATION_ENABLED', 'EXECUTION_LEASE_SIGNING_KEY_ID',
-  'EXECUTION_LEASE_SIGNING_KEYS', 'EXECUTION_LEASE_DURATION_SECONDS',
-  'EXECUTION_LEASE_RENEWAL_LEAD_SECONDS',
-]);
-if (Object.keys(settings).some(key => !allowed.has(key))) throw new Error('Unexpected override key');
-const child = spawn(process.execPath, ['--import', 'tsx', 'src/main.ts'], {
-  stdio: 'inherit', env: { ...process.env, ...settings },
-});
-child.on('error', () => { console.error('Backend launch failed'); process.exitCode = 1; });
-child.on('exit', code => { process.exitCode = code ?? 1; });
-```
-
-From **the Backend repository directory**, stop its prior local API process and
-run the helper with absolute paths to itself and backend-signing-env.json:
-
-```text
-node <test-directory>/start-test-backend.mjs <test-directory>/backend-signing-env.json
-```
-
-Replace the path placeholders; on Windows use native paths and quote paths with
-spaces. Normal Backend `.env`/environment still provides DB, Redis, MASTER_KEY and
-other application settings. Only the five signing settings above are overridden;
-no `.env` is edited. Wait for the Backend startup message and note its actual
-host, port and API prefix. A startup signing/configuration failure must be fixed
-before continuing.
+For Runtime, use `production.verification_key_files` with the exact same ID and
+the matching public PEM path relative to its selected YAML/JSON configuration.
+Keep private signing material in Backend only. Restart both processes after the
+configuration is installed; install Runtime public trust before Backend starts
+issuing with a new signing ID.
 
 ## Appendix B. Operator account, permission and Release checks
 
