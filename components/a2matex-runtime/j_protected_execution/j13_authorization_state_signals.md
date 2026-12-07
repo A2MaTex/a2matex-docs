@@ -13,7 +13,14 @@ commit notification, HTTP stream writer and per-group authorization monitor.
 A small durable authorization projection makes snapshots and event replay agree.
 Node permission checks remain in RAM and do not wait for event publication.
 Customers receive group/device status and safe authorization metadata, without
-node IDs, workflow logic, outputs, keys or compact leases.
+node IDs, raw workflow logic, outputs, keys or compact leases. The
+[T20 publisher-message contract](../../../workflow_automation_improvements/t20_backend_publisher_messages.md)
+adds one intentional disclosure: configured static outcome text, emitted by T22
+and projected safely by J13. It is never a raw node event or dynamic variable value.
+J13 also makes a newly created Product's response cursor refer to its admission
+commit, so fast startup messages can be replayed after Launcher receives the
+response. Loops, element queries and post-node delays keep their existing engine
+behavior; this phase exposes their permitted outcomes without another event bus.
 
 ```mermaid
 sequenceDiagram
@@ -22,8 +29,13 @@ sequenceDiagram
     participant M as Existing authorization monitor and owner
     participant S as SQLite state and event journal
     participant B as Backend
-    L->>A: Read Product snapshot with global cursor
+    L->>A: Existing protected start request
+    A->>S: Commit admission and capture safe initial snapshot and cursor
+    A->>M: Hand off the admitted run
+    A-->>L: 201 with captured admission snapshot and cursor
     L->>A: Open Product SSE after that cursor
+    S-->>A: Replay committed startup status and publisher messages
+    A-->>L: Safe Product events in global cursor order
     M->>S: Commit current renewal-required projection and event
     S-->>A: Notify after commit
     A-->>L: Safe renewal-required event
@@ -43,10 +55,31 @@ sequenceDiagram
     Note over L,B: Launcher scheduling code and J14 fresh-session recovery remain separate
 ```
 
-**Status: specified, not implemented — 2026-11-29.** This is ordered plan step
-25. J11 protected starts/reads/controls and J12 local renewal are implemented in
-the current working tree. Neither new J13 endpoint is available from this spec
-change. Runtime, Backend, Launcher and Studio source are unchanged.
+**Status: implemented; controlled Linux acceptance verified — 2026-12-06.**
+This is ordered step 25. Both new routes, durable publication and frozen Product
+admission replay are implemented. Runtime remains **0.3.0**. Backend, Studio and
+Launcher source are unchanged; Launcher integration and native/live/sustained
+acceptance remain separate. See [implementation evidence](#15-implementation-evidence--2026-12-06),
+including the pre-existing protected-loop boundary failure reproduced on HEAD.
+The broad regression run is not green: 63 packages passed and the Product-run
+package failed only that reproduced intermittent boundary case.
+
+
+**T20 coordination update — 2026-12-05:** T22 owns the preceding publisher-event
+implementation/migration. J13 must retain that event when adding authorization
+types: seven persisted types, five safe Product kinds and five Development-only
+kinds. T22 is now implemented and controlled-verified, including the five-type event
+union and atomic publisher messages. J13 now extends that implementation.
+Re-check the actual applied schema and shared event validator before writing J13 SQL.
+
+**Resumption baseline:** T23's combined acceptance tooling, controlled Linux
+checks and short measurements are delivered for Runtime **0.3.0**. Installed
+Studio, real-device capacity, native Windows and applicable 8–12-hour evidence
+remain open in [T23 results](../../../workflow_automation_improvements/t23_results.md).
+J13 does not mark those gates passed or require their harnesses to be rewritten.
+Launcher implementation, including T24 messages, follows in ordered step 26;
+fresh-session reauthorization remains J14. See the
+[ordered plan](../../../phase_j_implementation.md).
 
 Read with [J1 wire contracts](j1_production_contracts.md#8-production-projections-events-and-existing-api-compatibility),
 [J9 permission and expiry ownership](j9_authorization_gate_hard_expiry.md),
@@ -65,6 +98,7 @@ Read with [J1 wire contracts](j1_production_contracts.md#8-production-projection
 | Durable public authorization state and exact events | Existing provenance row, transaction ports and global journal | Variable/input/IR persistence; per-client receipts or broker |
 | Product-only SSE | I2 notification, I3 paging, I4 writer/auth/deadlines | Studio/Launcher source changes; browser token-in-query fallback |
 | State publication at existing lifecycle boundaries | Existing monitor, admission, renewal, checkpoint, cancellation and recovery | Background renewal HTTP client; another permission timer or expiry owner |
+| Frozen new-Product admission response | Existing repository AdmissionResult.Snapshot and T22 Development-start pattern | Replaying startup history from a later current snapshot; holding workers until SSE connects |
 | Focused tests and existing-guide updates after verification | Current J11/J12 and I3/I4 fixtures | J14 reauthorization, J15 real Backend acceptance, native Windows acceptance claims |
 
 Implement both routes under the existing `/api/v1` router group:
@@ -83,9 +117,21 @@ filter query or new cursor sequence is introduced. Product runs keep the same
 execution identity, devices, decrypted definition, continuations and RAM variable
 store. User Pause and Resume behavior is unchanged.
 
+| API | J13 responsibility | Cursor use |
+| --- | --- | --- |
+| Existing POST `/api/v1/product-runs` | Preserve response shape; new 201 uses the frozen admission projection, 200 replay remains current saved/live history | 201 cursor precedes worker outcomes; 200 is current state, not an initial-message archive |
+| Existing GET `/api/v1/product-runs/{runGroupId}` and active read | Reuse committed/coherent authorization mapping | Full snapshot supplies the reconnect/repair cursor |
+| New GET `/api/v1/product-runs/{runGroupId}/authorization` | Read the exact public authorization view | No cursor; not a replay repair source |
+| New GET `/api/v1/product-events` | Stream only safe Product state, authorization and configured messages | Existing global visible-event IDs, retention floor and replay |
+| Existing POST `/api/v1/product-runs/{runGroupId}/authorization/renew` | Add atomic authorization publication to the existing operation | No new response field or request identity |
+
+Existing paths above are inventory, not new endpoints to invent. Keep their
+current authentication, mutation idempotency and request/response contracts.
+
 ## 2. Inspected starting point and required seams
 
-These are current source facts, not additional future services to invent.
+This table records the inspected pre-implementation seams, not additional
+services to invent. The implemented result and verification are in section 15.
 
 | Current source | Current behavior | J13 change |
 | --- | --- | --- |
@@ -94,16 +140,19 @@ These are current source facts, not additional future services to invent.
 | `executionlifecycle/product_owner.go` | Quiesce/Pause/release callbacks carry grant fences and use checkpointMu | Add bounded publication callback using the same fence and serialization. Do not wait for controls or the monitor from that callback. |
 | `repositories/product_renewal.go` | Receipt and sequence/deadline update share one transaction; no authorization event | Extend that same transaction with projection reset and one accepted-grant event for a real advance. Preserve no-op/replay behavior. |
 | `repositories/execution_admission.go` | Product provenance uses an unqualified INSERT VALUES list with 12 values | Use explicit columns before adding projection columns; append initial authorization with the existing admission events. |
+| `services/productrun/service.go` | CREATED path dispatches, then calls ByID for a later snapshot; repository Admit already returns a captured raw snapshot | Build/validate the initial safe response from that captured snapshot before dispatch; return it only after successful handoff. Preserve current-history behavior for 200 replay. |
 | `services/checkpoint_finish.go`, `checkpoint_cancellation.go`, `execution_recovery.go` | State and existing events share domain transaction ports | End Product authorization in those same terminal transactions, not a later cleanup write. |
-| `execution/event_validation.go` and initial event table | Closed four-type union; only RunGroup events omit device correlation | Extend persistence validation to six types and three group-only types. Development delivery remains four types. |
+| `execution/event_validation.go` and initial event table | Current T22 implementation has five types, including device-correlated PUBLISHER_MESSAGE without attempt/node fields | Extend the T22 union to seven types and three group-only types. Preserve five-type Development-only delivery. |
 | `repositories/execution_events.go` | Global paging/classification; unknown kind is currently treated as Product by a boolean expression | Validate kind explicitly. Unknown kind is integrity failure, never a Product disclosure decision. |
 | `eventdelivery/session.go` | Suppresses Product rows; advances scan cursor across them | Preserve this default. Add a trusted Product projection mode to the same loop. |
 | `api/events` | Strict decoder, framing, heartbeat, write deadline and cancellation cleanup | Share this transport with Product mode; do not duplicate a second streaming implementation. |
 | `productrun/snapshot.go` and `renewal.go` | Safe view combines saved grant metadata with a coherent live phase; renewal has no event cursor | Read the new committed projection; verify live coherence without overlaying an uncommitted phase onto a captured cursor. |
 
-J12 source is currently uncommitted, including a staged handler-test change.
-Implementation must preserve that working tree and isolate its own diff for
-review. Do not reset, stage or commit earlier work to make J13 easier.
+Implementation began from tracked Runtime HEAD
+`4bfa64c9a7d0a6c0837eaf3b07ec9aefa5901cfe`, which already contained the prior
+T22/Unicode/T23 work. Existing untracked instructions/package test data were
+preserved; no staging, commit, reset or real-device command was performed.
+
 
 ## 3. Public authorization GET
 
@@ -184,12 +233,38 @@ from GET. One optional fresh read is the limit. ProductSnapshot must use the sam
 mapper and rules; no duplicate seven-field builder with different phase logic.
 The bare GET has no cursor: reconnect repair uses ProductSnapshot instead.
 
+### New Product start: preserve startup replay
+
+The CREATED response is a historical admission snapshot, unlike an ordinary
+current-state GET. Follow this exact order in `productrun.Service.Start`:
+
+1. In the existing Admit transaction insert provenance ACTIVE/null and append
+   all admission events, including initial authorization. Capture group/device
+   rows, provenance/projection and the resulting watermark in AdmissionResult.Snapshot.
+2. Before handing work to the owner, validate that captured snapshot against the
+   requested execution, package, selected devices and grant. Build its safe
+   Product projection from the captured rows only: RUNNING group, QUEUED devices,
+   ACTIVE authorization and that positive admission cursor. Reuse shared pure
+   field/error mapping; do not call the live-owner coherence check or reread SQL.
+3. Dispatch through the existing owner transfer. Only successful transfer returns
+   201 with the captured view. Preserve existing fatal/unknown-commit/handoff
+   error behavior; a saved admission is not silently dispatched again on retry.
+4. A worker may already have finished when 201 arrives. Do not replace its
+   captured cursor with a newer GET watermark: Launcher opens Product SSE after
+   the admission cursor to replay later outcomes, including early messages.
+
+An exact POST replay returns 200 with current coherent history and no dispatch,
+extra authorization event or promise to replay the original startup messages.
+If the admission cursor has already expired under normal retention, snapshot
+repair restores current state and explicitly acknowledges the missing history.
+No worker/transaction waits for an HTTP client or stream connection.
+
 ## 4. Exact Product event contract
 
 ### Envelope and allowed set
 
-Persist the six-type A6 union in the existing journal. Deliver only these four
-kinds on `/product-events`:
+Persist the seven-type A6 union in the existing journal: the T22 five-type union
+plus two authorization types. Deliver only these five kinds on `/product-events`:
 
 | Type | Customer correlation | Payload |
 | --- | --- | --- |
@@ -197,10 +272,12 @@ kinds on `/product-events`:
 | DEVICE_EXECUTION_STATE_CHANGED | runGroupId, deviceExecutionId | `{status}`; optional fixed safe `error` only when FAILED/INTERRUPTED and an internal error is present |
 | AUTHORIZATION_STATE_CHANGED | runGroupId | Bare AuthorizationView |
 | AUTHORIZATION_RENEWAL_REQUIRED | runGroupId | Exactly `{authorization: AuthorizationView, reason}` |
+| PUBLISHER_MESSAGE | runGroupId, deviceExecutionId | Exactly `{outcome,message}` under the T20 static-text contract |
 
 The envelope is `{cursor,type,occurredAt,runGroupId,payload}` plus deviceExecutionId
-only for a device event. Omit nodeAttemptId and nodeId entirely. Public device
-payload omits nextNodeId, including null nextNodeId. No ADB serial, output,
+only for DEVICE_EXECUTION_STATE_CHANGED and PUBLISHER_MESSAGE. Omit nodeAttemptId
+and nodeId entirely. Public device payload omits nextNodeId, including null
+nextNodeId. No ADB serial, output,
 artifact ID or private event property survives projection.
 
 Use the existing Product safe-error allowlist from `productrun.SafeError`, moved
@@ -214,6 +291,24 @@ Build a fresh envelope and payload for Product delivery. Never marshal the raw
 stored event and then try to delete a few keys from its JSON string. Unknown
 stored type/kind, malformed allowed payload or broken reference is an integrity
 error; filter known hidden events, fail on corrupt data, and send no raw fallback.
+
+### Publisher-message projection
+
+T22 creates PUBLISHER_MESSAGE atomically with the final eligible node outcome.
+J13 only projects the committed Product event; it does not inspect decrypted IR,
+format text, emit a second message or create a new persistence transaction.
+Rebuild a fresh envelope with cursor/type/occurredAt/runGroupId/deviceExecutionId
+and exactly `{outcome,message}`. Outcome is SUCCESS or FAILURE; message is nonempty
+validated static text, at most 1024 UTF-8 bytes, with no NUL or interpolation.
+No node/attempt/handler identifiers, output, raw error or private metadata survives.
+Malformed payload/correlation is an integrity error, never a raw fallback.
+
+The text is intentionally publisher-approved for customer disclosure, not proof
+of business success. Preserve repeated equal messages at distinct cursors.
+Snapshots repair state after replay expiry but cannot reconstruct pruned text.
+T22 owns event order before terminal device/group events and migration of the
+five-type union; Launcher rendering/consumption remains T24. The same message
+type from a Development run is always hidden from the Product stream.
 
 ### Authorization payloads
 
@@ -308,8 +403,13 @@ Keep immutable grant/IR/root comparison separate from mutable public phase.
 ### Extend the existing event table
 
 Create a new embedded Goose migration with a generated UTC timestamp later than
-`20261128133558`; do not modify an applied migration. Rebuild execution_events
-inside one migration transaction because SQLite cannot alter its closed CHECK.
+all applied migrations, including T22's publisher-message migration; do not
+modify an applied migration or reuse this spec's earlier timestamp baseline.
+The inspected source baseline is `20261206013159_publisher_messages.sql`;
+recheck the actual latest migration when implementing rather than hard-coding a
+new version in advance. Update the embedded schema expectations with the SQL.
+Rebuild execution_events inside one migration transaction because SQLite cannot
+alter its closed CHECK.
 The replacement keeps the same eight columns, primary key, foreign keys, payload
 JSON/STRICT checks and all existing migration-defined indexes. Change only these event constraints:
 
@@ -317,7 +417,7 @@ JSON/STRICT checks and all existing migration-defined indexes. Change only these
 CHECK (event_type IN (
  'RUN_GROUP_STATE_CHANGED','DEVICE_EXECUTION_STATE_CHANGED',
  'NODE_ATTEMPT_STATE_CHANGED','NODE_RETRY_SCHEDULED',
- 'AUTHORIZATION_STATE_CHANGED','AUTHORIZATION_RENEWAL_REQUIRED'
+ 'PUBLISHER_MESSAGE','AUTHORIZATION_STATE_CHANGED','AUTHORIZATION_RENEWAL_REQUIRED'
 )),
 CHECK ((event_type IN (
  'RUN_GROUP_STATE_CHANGED','AUTHORIZATION_STATE_CHANGED',
@@ -325,18 +425,22 @@ CHECK ((event_type IN (
 )) = (device_execution_id IS NULL))
 ```
 
-Keep the original attempt/node correlation checks. Copy all columns explicitly,
+Keep the original attempt/node correlation checks: only attempt/retry types
+require those fields. PUBLISHER_MESSAGE requires device correlation and omits
+attempt/node fields, as specified by T20/T22. Copy all columns explicitly,
 retain each cursor byte-for-byte as an integer, then replace the old table and
 restore its indexes. Do not reset event_stream_state, watermark or replay_floor;
 do not renumber events or weaken foreign keys. Verify foreign_key_check and old
 replay after migration. Do not globally turn off foreign-key checks as a shortcut.
 There is no second Product journal or retention policy.
 
-Down must refuse when Product provenance or either new authorization event exists,
-using the existing downgrade-guard pattern. This prevents silently losing public
+Down returns to the applied T22 five-type schema, retaining PUBLISHER_MESSAGE
+and its existing correlation rules. Down must refuse when Product provenance or
+either new authorization event exists, using the existing downgrade-guard pattern.
+This prevents silently losing public
 state or reclassifying retained history. Only an empty Product history can roll
-back the two columns and old event-table constraints. No data deletion is part
-of the downgrade. Test rollback on a failed copy/constraint change as well as
+back the two columns and restore the pre-J13 five-type event-table constraints.
+No data deletion is part of the downgrade. Test rollback on a failed copy/constraint change as well as
 forward upgrade with existing Development and Product history.
 
 Schema checks must verify the new shape. Ordinary startup/migrate-up embedding
@@ -613,9 +717,10 @@ For every raw page row:
 
 1. Validate cursor/order/watermark and durable classification.
 2. Development view suppresses every Product row; it delivers only its original
-   four Development event types with original payloads.
+   five Development event types (original four plus T22 publisher messages) with
+   their original validated payloads.
 3. Product view suppresses Development rows and Product attempt/retry rows.
-   It rebuilds the four allowed Product event shapes from section 4.
+   It rebuilds the five allowed Product event shapes from section 4.
 4. For a suppressed row advance only the connection's internal scan cursor.
    For a delivered row advance it only after Sink.Deliver succeeds.
 5. Drain raw pages while More is true even if the page produced no public frames.
@@ -631,6 +736,41 @@ Register before initial and subsequent reads as I3 does. A commit between initia
 watermark, replay and waiting remains readable; notifications only wake readers.
 Each subscriber owns one bounded page, scan position and socket writer, without
 an unbounded live queue or an engine-wide subscriber/device ceiling.
+
+### Loop/query/delay behavior and bounded cost
+
+| Existing behavior | Product observation required by J13 |
+| --- | --- |
+| Repeated Switch-controlled visits | Equal publisher text at different cursors represents different committed outcomes; deduplicate by cursor, never by node ID/text. No loop iteration counter, per-visit authorization row or new step endpoint. |
+| Final node outcome followed by post-delay | T22's message is committed with the outcome before the delay finishes. It does not promise the next action has started or UI navigation succeeded. Pausing/expiring in that delay emits no duplicate outcome message. |
+| Check Element polling at the existing two-second gap | No new SSE event or SQL write for each XML capture/poll. Final exists=true/false remains a private node output; only configured final-outcome text is public. Ordinary exists=false is a successful query outcome, not a handler failure. |
+| Read Text and variable assignment | Query text, selected resource IDs and Flow/Global values stay private. Never interpolate them into publisher messages or authorization signals. |
+| Retry, Pause, Cancel and expiry | Preserve T22 final-outcome selection. No customer message per retry, poll, lifecycle cancellation or authorization hold. Publish actual status/authorization transitions through their existing transaction owners. |
+
+Authorization publication has bounded cost per grant, not per node/visit: one
+initial/accepted-grant event, at most one durable REQUIRED event, at most one
+settled EXPIRED event, and one terminal ENDED for the execution. GET, gate calls,
+heartbeats and stream replay append no rows. Project messages while reading the
+existing row; do not duplicate them in a Product journal or outbox.
+
+Keep the global **10,000-event** window and existing T04/T05 maintenance. All
+seven persisted types share that window; filtered technical rows and unrelated
+runs can expire a Product cursor. Snapshots repair state, not pruned messages.
+No fixed overnight log duration or constant lifetime database size is promised;
+existing summaries/provenance remain retained. Streams keep one bounded page
+each, never accumulate workflow outputs or a copy per message, and stop slow
+consumers through the existing write deadline without blocking dispatch.
+
+Reuse the [T11 targets](../../../workflow_automation_improvements/t11_loop_performance_and_soak.md)
+and [T23 measurements](../../../workflow_automation_improvements/t23_results.md):
+begin/finish and normal maintenance p95 ≤25 ms, existing snapshot/history/action
+p95 ≤250 ms under the specified W1/W2 workloads, warm DB+WAL ≤64 MiB and event
+backlog ≤1,024 beyond target plus an identified atomic burst that drains. Artifact
+budgets remain 256 MiB/1,024 files. Applicable sustained heap acceptance remains
+the existing last-hour versus first-hour rule, not a short-run inference.
+For J13, record authorization-GET latency separately, with the same 250 ms read
+budget under that workload. Do not change engine limits or add production metrics
+just to instrument this phase.
 
 ### Error mapping
 
@@ -652,6 +792,8 @@ disconnect uses existing cancellation logging, not a per-heartbeat log.
 ## 9. Launcher integration behavior to document after implementation
 
 This section specifies the handoff, not Launcher code implemented by J13.
+It is the input to ordered step 26, which includes T24 message consumption;
+there is no second Launcher message implementation task afterward.
 Keep Backend customer credentials and Runtime local credentials separate.
 Before every Runtime request/open/reconnect use the existing actual readiness
 check and owned-process reconciliation. Streams do not keep Runtime alive after
@@ -660,7 +802,9 @@ never move the local token into a URL for EventSource convenience.
 
 ### Initial view and reconnect
 
-For a known Product run, fetch its full ProductSnapshot, render it and subscribe
+For a new 201, render the captured admission snapshot and subscribe from its
+cursor directly; do not fetch a newer snapshot first and silently skip startup
+messages. For a retained/replayed known Product run, fetch its full ProductSnapshot, render it and subscribe
 to Product SSE with its positive cursor. Replay closes the snapshot/open race.
 The bare authorization GET is useful for refresh/reconciliation, not cursor repair.
 Use decimal-string/BigInt cursor comparison; never round IDs through JavaScript Number.
@@ -742,7 +886,7 @@ inside their current packages. Reuse constructors and transaction patterns first
 | Location | Concrete work |
 | --- | --- |
 | `internal/execution/product.go` | Shared safe view/projection/transition/ack types, legal transition checks and public error mapper reuse; keep J12 immutable provenance equality distinct from mutable state. |
-| `internal/execution/event_validation.go`, `events.go` | Six persisted types, group-only auth correlation, exact payload validation/size; pure Product projection helper can live beside these types. |
+| `internal/execution/event_validation.go`, `events.go` | Seven persisted types preserving T22 publisher messages, group-only auth correlation, exact payload validation/size; pure Product projection helper can live beside these types. |
 | `pkg/constants` and `pkg/x-error` | Two event constants, publication disposition/operation constants where needed; reuse current limits/errors. No magic numbers in services. |
 | `internal/platform/sqlitestore/migrations` and schema check | One new embedded timestamped migration; transactional event-table rebuild and two safe columns; forward/rollback/down guards. |
 | `internal/repositories/product_runs.go`, `product_renewal.go`, `execution_admission.go`, `execution_events.go` | Read/CAS projection, explicit insert columns, atomic admission/renewal events, Product-only auth ownership and strict durable kind classification. |
@@ -750,6 +894,7 @@ inside their current packages. Reuse constructors and transaction patterns first
 | `internal/services/productauthorization/expiry.go`, `owner.go` | Narrow bounded publication callback; current monitor publishes required/settled expiry, caches only confirmed acknowledgements and retires stale fences. Gates remain memory-only. |
 | `internal/services/executionlifecycle/product_owner.go` | Publication adapter under checkpointMu with no controls/monitor self-join; lifetime remains owned by existing ProductGroup. |
 | `internal/services/productrun/snapshot.go`, `renewal.go` | Shared committed/coherent public mapper, authorization GET use case, updated renewal terminal/reconciliation semantics. |
+| `internal/services/productrun/service.go` and existing start fixtures | Validate/project AdmissionResult.Snapshot before DispatchProduct; return the frozen 201 only after successful handoff. Keep exact replay 200 current and read-only. Reuse pure projection without applying a live-phase check to historical admission. |
 | `internal/services/eventdelivery` | Trusted Product projection mode while preserving existing Development default, cursor/More/wakeup behavior and one session loop. |
 | `internal/api/productruns` | Strict authorization-read handler; reuse request/auth/error conventions. |
 | `internal/api/events` | Product stream entry using shared decoder/transport/writer; strict optional directory/bare-query checks for new route; preserve existing route contract. |
@@ -770,9 +915,9 @@ not permission to mark part of the phase complete or implement later platforms.
 
 ## 12. Tests and acceptance criteria
 
-This section defines the future implementation test scope. No tests or Runtime
-source are added by the spec task. Confirm new test scope before code changes
-as required by Runtime AGENTS.md; reuse J11/J12/I3/I4 SQLite/process helpers.
+This section defines acceptance assertions; they are not all separate test files.
+Implementation and the four focused groups were approved before edits. Reuse
+J11/J12/I3/I4 SQLite/process helpers and preserve the separately named host gates.
 Tests use disposable stores and generated test keys only. Fixed signed fixtures
 use existing test clocks; do not add production time overrides.
 
@@ -790,13 +935,34 @@ use existing test clocks; do not add production time overrides.
 | J13-10 | Final success/failure, active/paused Cancel and intentional stop commit ENDED with terminal rows/events. Duplicate checkpoints/Cancel/cleanup append no duplicate end. Latest saved renewal metadata wins. |
 | J13-11 | Crash/reopen and migration-legacy unfinished case commit INTERRUPTED/ENDED before readiness exactly once. No key/grant/IR/variable restoration; legacy terminal reads remain ENDED without fake history. |
 | J13-12 | Captured ProductSnapshot cursor corresponds to its committed projection/state. Connect after that cursor and receive every later visible event; bare authorization GET is not used for cursor repair. |
-| J13-13 | Mixed Product/Development journal: original `/events` stays four-type Development-only. Product stream delivers only four safe Product kinds, with no node/attempt/nextNodeId/output/raw-error/secret bytes. Unknown kind fails closed. |
+| J13-13 | Mixed Product/Development journal: original `/events` preserves T22 five-type Development-only delivery. Product stream delivers only five safe Product kinds including configured static text, with no node/attempt/nextNodeId/output/raw-error/crypto bytes. Unknown kind fails closed. |
 | J13-14 | Raw hidden-only pages, multiple pages, cursor gaps, commit during registration/replay and multiple consumers all use the same global cursor/floor and preserve ordering. No spin or hidden heartbeat IDs. |
 | J13-15 | SSE request/auth/status/framing/replay tests: optional positive cursor, omitted live watermark, future 400, expired 410, strict body/query/headers, exact event/id/data and 15-second heartbeat. |
 | J13-16 | Bounded writes, unsupported writer, client disconnect, observer cleanup and owner shutdown join all stream/monitor resources; healthy other consumers/execution continue. No goroutine leak or post-close SQL. |
 | J13-17 | Real built Linux agent with controlled two-device ADB: prepare/authorize/start, open both streams, observe renewal-required, submit renewal, preserve user Pause, Resume, one dispatch per intended action and final ENDED. Inspect journal and response privacy. |
 | J13-18 | Restart replay of safe Product events and exact current J12 receipt works with new credentials, without hydrating old authority. 410 repair and idle/reopen path do not lose a newly admitted run. |
 | J13-19 | Focused and existing regression/race suites, fmt/build/vet/diff checks pass. Windows amd64 build/test cross-compilation passes. Native Windows and actual Backend/Launcher/Android evidence are recorded separately. |
+| J13-20 | Retained Development and Product T22 messages survive Up; Development messages survive an eligible Down with unchanged cursors/payloads/indexes, while Product provenance or authorization history blocks Down. Product projection accepts only the exact outcome/text/device shape, rejects malformed/private fields, preserves identical text at distinct cursors and never emits a second message. Mixed streams and terminal ordering preserve T22 behavior. |
+| J13-21 | A controlled worker finishes and commits its first message before protected Start returns. The 201 still contains RUNNING/QUEUED/ACTIVE and the captured admission cursor; opening Product SSE from it receives all retained startup events. Exact POST replay is current 200 with no redispatch. Reject malformed/missing captured admission and preserve handoff/unknown-commit failure behavior. |
+| J13-22 | Reuse the combined T23 loop shape with two controlled devices and differing inputs. Cover repeated identical messages, Read Text privacy, Check Element true/false, retry and a Pause/renewal/expiry during post-delay or query wait. Final-outcome messages are neither duplicated nor invented by lifecycle changes; polling causes no publication. J14 continuation is not exercised or claimed. |
+| J13-23 | Controlled loop observation with zero, one and two Product readers plus the Development reader: authorization writes grow with grant transitions, not visits; hidden pages drain, retention floor expires old cursors, repair does not reconstruct pruned text and slow-reader removal leaves dispatch/other readers healthy. Record short-run GET/checkpoint/maintenance/storage metrics against section 8, reusing T11/T23 instrumentation; sustained/native/real-device gates remain separate. |
+
+### Four focused acceptance groups
+
+The IDs above are assertions, not a request for 23 new suites or fixtures.
+Implement these four groups using existing test files/helpers where practical:
+
+| Group | Coverage and reuse | Required evidence |
+| --- | --- | --- |
+| A — Persistence and public contract | J13-01–05, 11, 20; current SQLite migration/transaction, J12 receipt and API fixtures | Populated Up, eligible Development-only Down, refusal with Product/auth history, rollback/cursors/FK; exact public DTOs and atomic events |
+| B — Live publication and concurrency | J13-06–10, 22; current Product authorization, lifecycle and T23 controlled graph fixtures | Grant-fenced publication/install/expiry/terminal races, independent user Pause, final-outcome ordering and no repeated action/message |
+| C — Streaming and startup | J13-12–16, 18, 21; I3/I4, T22 frozen-start and mixed-stream fixtures | Actual HTTP framing/auth, frozen Product 201, processed-cursor replay, hidden-only pages, gap repair, corrupt-data refusal, disconnect and owner cleanup |
+| D — Composition and bounded cost | J13-17, 19, 23; existing managed-agent and T11/T23 measurement support | One controlled built-agent Product scenario, short counters/latency/storage comparison and relevant regressions/race/build checks; explicit remaining host/live/soak evidence |
+
+Reuse existing T23 compiler/handler/message correctness evidence; J13 adds the
+Product authorization and delivery assertions, not another exhaustive test of
+every node. No automatic overnight run or real-device action is required by a
+code-edit approval. Agree implementation test scope before adding tests.
 
 Force ordering with blocked writer/monitor hooks and existing test clocks instead
 of sleeps that guess a race. Assert committed rows, event payload/cursors, owned
@@ -808,12 +974,19 @@ hidden rows as well as ordinary visible-event pages.
 ### Manual sequence after implementation
 
 1. Follow the existing manual guide to start a long Product on ready devices.
-   Keep original preparation, Backend grant, Runtime IDs and current local token.
+   Use a Backend-built combined loop with a configured early Tap success message,
+   post-delay, Check Element, Read Text and a conditional exit; include a forever
+   variant that can be cancelled. Keep preparation, Backend grant, Runtime IDs,
+   local token and the exact 201 admission snapshot/cursor.
 2. GET the new authorization route; compare its state/sequence/dates with the
-   authorization inside the full Product snapshot. Save that snapshot cursor.
+   authorization inside the current full Product snapshot. Keep that repair
+   cursor separately from the initial 201 cursor; the bare GET has no cursor.
 3. In a separate Postman streaming tab open `/product-events`, local Bearer,
-   Accept text/event-stream and Last-Event-ID set to that cursor. Keep `/events`
-   open separately to verify Product data is absent there.
+   Accept text/event-stream and Last-Event-ID set to the initial 201 cursor.
+   Verify the early Tap message is replayed even when it committed before POST
+   returned. Keep `/events` open separately: no Product frame may appear there.
+   Confirm equal text from later visits has a distinct cursor and no node IDs,
+   raw Read Text output, selector, variables or ADB details reach Product SSE.
 4. Observe the scheduled or budget-driven REQUIRED frame. Obtain Backend renewal
    with customer Bearer, then submit it locally using the existing J12 request.
    Verify later sequence/dates and one accepted-grant event, without repeated actions.
@@ -828,6 +1001,15 @@ hidden rows as well as ordinary visible-event pages.
    readiness, INTERRUPTED/ENDED, safe replay and unchanged dispatch journal.
 9. Inspect read-only scoped SQLite rows/events and record host/build/device/old-new
    deadlines/results. Do not delete user history or modify live signing settings.
+10. Repeat control/expiry around a post-delay and a Check Element wait. Confirm
+    query polls create no messages, exists=false is a normal query result, and
+    expiry settles before EXPIRED is reported. After hard expiry, ordinary Resume
+    cannot restore authority; leave reauthorization/resume acceptance to J14.
+
+Record each case as Pass/Fail/Pending with request status, relevant event IDs,
+dispatch observations and scoped database evidence. Native Windows, actual
+Backend/Launcher/Android and 8–12-hour evidence remain individually named; a
+controlled fake-device check or short measurement cannot close them.
 
 Illustrative scoped SQL for that future verification:
 
@@ -860,13 +1042,49 @@ persistence with a public inspection API.
 | Can EXPIRED publish before graph release? | No. Existing settlement/release acknowledgement is required; intermediate reads can be 503. |
 | Does ENDED come from cleanup after DB close? | No. Existing terminal/recovery transactions publish it; uncertain work remains for recovery. |
 | Need new API cursor/version fields? | No. Authorization GET stays bare; full ProductSnapshot supplies the global watermark. |
+| How are fast startup messages retained for the caller? | Return the frozen admission snapshot/cursor on 201 and replay after it; do not delay dispatch or add a client acknowledgement table. |
+| Does observing a loop add writes on every poll/visit? | No additional authorization writes. Existing final-outcome messages share checkpoints; queries and gates remain free of new publication writes. |
 | Does the event-table rebuild alter old events? | No. Preserve bytes/cursors/constraints/indexes; only union/correlation support expands. |
-| Do existing Studio clients change? | No. Their default stream remains four Development kinds; customer projection is separate. |
+| Do existing Studio clients change? | T21/T22 already extend their stream/parser for the fifth Development publisher-message kind. J13 preserves that contract; customer projection stays separate. |
 | What remains deferred? | Launcher scheduler/UI/source, J14 fresh-session recovery, J15 actual Backend acceptance, native Windows/real-device acceptance and deferred Wait Variable behavior. |
-| Is the spec implementation-ready? | Yes: exact endpoints/payloads, two-column design, transaction/callback ownership, state/race outcomes, source map and acceptance checks are defined. Implementation and acceptance are not claimed. |
+| Is the spec implementation-ready? | Yes: exact endpoints/payloads, two-column design, transaction/callback ownership, state/race outcomes, source map and acceptance checks are defined. Runtime implementation and controlled evidence are recorded below; full host/live/sustained acceptance is not claimed. |
 
 
-## 14. Spec review evidence — 2026-11-29
+## 14. Spec review evidence
+
+### Resumption review — 2026-12-06
+
+Rechecked current Product start/snapshot/renewal code, event replay/classification,
+controller monitor, checkpoint message ordering, post-delay continuation and
+Check Element polling. Compared those seams with the updated steps 25–34,
+T20/T22 contracts and T23 evidence. The review preserves the original two-route,
+two-column design and resolves the following current implementation details:
+
+- Product CREATED still reads after dispatch; specify a frozen safe admission
+  response using the snapshot already returned by Admit, matching Development
+  startup replay without introducing another receipt or blocking workers.
+- Use the actual existing `/authorization/renew` path. Read projection/coherence
+  is shared by snapshot, renewal and authorization GET; historical admission
+  projection deliberately does not consult the advancing live owner.
+- Extend the current five-type schema after the actual latest migration; retain
+  T22 message bytes/cursors and forbid destructive downgrade with Product history.
+- Keep query polling, message selection, loop execution and RAM variables in
+  their current owners. Authorization publication scales per grant, while
+  customer messages reuse existing final-outcome checkpoints and global retention.
+- Add the combined workload and startup-race assertions to four focused groups;
+  reuse prior tests/measurement support instead of duplicating T23 coverage.
+- Hand verified APIs/examples to Launcher step 26/T24 after code verification.
+  J14 recovery, Launcher scheduling/UI, native/live and sustained acceptance stay
+  outside this documentation task. Runtime target remains 0.3.0.
+
+For this revision, JSON examples parse; local file/anchor links, fenced blocks,
+acceptance IDs and ordered-plan numbering pass documentation checks. Source
+mapping and roadmap consistency were reviewed. The diagram source was reviewed
+structurally; no rendered Mermaid acceptance is claimed. No Runtime test suite,
+new migration, database operation or device command was run. The prior review
+below records its own historical checks, not evidence of a J13 implementation.
+
+### Original design review — 2026-11-29
 
 Reviewed again against the current J11/J12 source, J1 business flow, I3/I4 replay
 and transport code, and current migration/checkpoint/recovery seams. The review
@@ -895,3 +1113,92 @@ feature. No Runtime unit/integration suite, native Windows test, Backend request
 user database migration or real Android action was executed for this spec task.
 The implementation must still satisfy section 12 before availability/status and
 existing Launcher/manual guides are updated.
+
+
+## 15. Implementation evidence — 2026-12-06
+
+### Delivered behavior
+
+- Both authenticated loopback routes are registered using existing handlers,
+  service injection, replay engine, observer and SSE writer; no Wire constructor
+  changed, so no generated file was edited or regeneration required.
+- Shared public view/event validation and safe projection live under execution.
+  Product streams expose five safe kinds; Development retains its five kinds and
+  hides all Product rows. Every public payload is rebuilt from typed fields;
+  duplicate envelope/payload keys and unknown durable classification/type fail closed.
+- Embedded Goose migration `20261206121218_product_authorization_signals.sql`
+  adds the two safe columns, extends the union to seven types and preserves
+  existing event bytes, cursors, floor, foreign keys and attempt index. Populated
+  failed-copy rollback, Up, eligible Development-only Down and Product-history
+  downgrade refusal are controlled-tested. User storage was not migrated.
+- Admission, renewal and terminal/recovery authorization events share their
+  existing state transactions. Monitor publication has grant fences, bounded
+  callback lifetime and acknowledgement caching; gates/polls/GET/replay do not
+  append authorization rows. User Pause remains independent of grant installation.
+- New Product 201 projects the captured admission snapshot before dispatch and
+  returns it after successful handoff. Current 200 replay stays read-only. The
+  projection also preserves JSON null terminal errors as null, rather than
+  inventing COMMAND_FAILED on a healthy queued/succeeded device.
+- Combined encrypted Product fixtures reuse the T23 graph, actual compiler,
+  query/variable/runner/checkpoint services and controlled Android adapters.
+  Two-device repeated and absent branches preserve private outputs and distinct
+  equal-text messages. Public replay drains more than one raw page correctly.
+
+### Controlled checks and limits
+
+Focused ordinary tests and race checks cover persistence/projection, monitor
+publication/stop, startup replay, mixed stream privacy, combined workflow and
+read cost using disposable stores. The actual built Linux agent test covers
+local authentication, two-device protected start, startup messages, scheduled/
+budget signals, advancing renewal, preserved user Pause, final ENDED, Development
+suppression, crash/reopen and owner shutdown. It uses generated test trust and a
+controlled ADB executable; it is not actual Backend/Android acceptance.
+
+The short observation sample used a live blocked two-device Product with zero,
+one and two in-process Product replay followers. For each case, 100 in-process
+HTTP authorization reads had p95 **61.893 / 56.180 / 62.379 microseconds**,
+respectively; DB+WAL remained **593,288 bytes** and observation journal delta was
+zero. These are short read-isolation measurements, without network/Android I/O
+or concurrent sustained checkpoint writes. They do not establish W1/W2 writer
+capacity, after-retention storage plateau or overnight heap behavior; keep the
+T11/T23 load/sustained gates separate.
+
+Verification records:
+
+| Check | Result |
+| --- | --- |
+| Focused contracts/SQLite/API/combined tests | Pass; final privacy/projection reruns include duplicate-key refusal and null-error preservation |
+| Focused race suites | Pass across eight affected packages; final payload/projection checks rerun under race |
+| Built Linux agent | Pass with controlled two-device ADB, actual HTTP Product SSE/GET and owner pipes; source test remains portable/cross-compilable where supported |
+| Broad regression run | 63 packages pass; Product-run package fails the reproduced pre-existing protected-loop boundary case |
+| Follow-up broad run with only that already-run case explicitly excluded | All 64 tested packages pass; log `/tmp/a2matex-j13-regressions-known-boundary-excluded.txt`. This is not a fix or waiver of the excluded case. |
+| Formatting, build, vet and whitespace | Pass; Linux binary retained at `bin/a2matex-runtime`, version 0.3.0; no Studio copy |
+| Windows amd64 | Agent build and Product-run test executable cross-compile pass; native execution Pending |
+| Documentation | Edited local links/anchors, JSON examples, fences and ordered numbering checked |
+| User data / real devices / overnight | Not operated; applicable acceptance remains open |
+
+Logs are retained locally under `/tmp/a2matex-j13-*.txt` on the verification host.
+Initial failures included old pre-J13 event counts, transient coherent-read 503
+expectations, a test manifest entry mismatch, oversized test attempt budgets and
+a test that counted only the first replay page. Those fixtures/expectations were
+corrected without lowering production budgets or permission gates. Migration and
+projection tests assert rollback/identity/cursor evidence, not just HTTP 200.
+
+### Known pre-existing boundary issue
+
+`TestProtectedLoopRenewalPauseAndExpiry` intermittently reaches insufficient
+budget between a confirmed Begin and the before-dispatch gate, which deliberately
+fails closed. It failed during this work and was reproduced without J13 changes
+in a temporary checkout of the exact HEAD above (three repetitions; one renew
+case failed). Baseline evidence is `/tmp/a2matex-j13-baseline-loop.txt`. The full regression
+report `/tmp/a2matex-j13-regressions-final.txt` records 63 passing packages and
+one failing Product-run package, with that boundary case as its only failure.
+This issue is not marked fixed or silently waived by J13. Keep it assigned for
+a scoped authorization-continuation review before relying on that boundary for
+unattended protected loops; do not relax dispatch permission or replay an
+uncertain begun action to make the test pass.
+
+Launcher scheduling/message UI belongs to ordered step 26/T24. Fresh-session
+reauthorization remains J14. Actual Backend/Launcher/Android, native Windows,
+active-load budgets and applicable 8–12-hour evidence remain individually open;
+cross-builds, controlled tests and the short read sample do not close them.

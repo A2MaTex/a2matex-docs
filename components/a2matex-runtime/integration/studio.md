@@ -28,20 +28,215 @@ flowchart LR
 
 ## Validate and compile
 
+Runtime 0.3.0 now advertises `android.read_text`. Its config is empty; bind the
+required `selector_id` string to a full resource ID. One fresh hierarchy query
+returns exactly `{"text":"..."}` from one visible match. Empty text succeeds;
+missing or ambiguous visible matches fail. The `text` field supports ordinary
+NODE_OUTPUT consumers such as Input Text, Set Variable and Switch. The normal
+Development attempt/event output may contain this text; raw XML is not exposed.
+
+Runtime 0.3.0 also advertises `android.check_element`: empty config, required
+`selector_id`, optional integer `waitMs` in 0..300000 (omission/zero checks once),
+and exact output `{"exists":true}` or `{"exists":false}`. Any visible match is
+true; multiple matches are allowed. Positive waits probe immediately, then pause
+two seconds after a completed absent query before probing again. Captures count
+toward the search window and are capped internally at 30 seconds; the default
+whole-node timeout is 330000 ms. False requires a valid absence observation;
+query failures/timeouts remain errors. Bind `check.exists` to Switch for routing.
+One invocation is one attempt, with no per-probe event or database row. Pause
+remains a node-boundary control; Cancel interrupts checking/sleep promptly.
+
+Studio supports authoring both nodes as described below. Use the editable
+[Read Text guide](../../../../a2matex-runtime/examples/t17/README.md) and
+[Check Element guide](../../../../a2matex-runtime/examples/t18/README.md) for current
+request shapes and observations. Neither handler adds an HTTP endpoint.
+
+Runtime 0.3.0 accepts common node-level `postDelayMs` in `0..300000` milliseconds.
+Absent/zero means no extra delay and is omitted from compiled IR; positive policy
+requires at least 0.3.0. Configure it outside editor metadata and handler bindings.
+In Studio, select a node and open **Behavior and execution → Delay after success**.
+Enter the time in milliseconds and click **Save**; the default is 0. A value of
+1000 waits one second before the next step. Clearing the field or saving 0 removes
+the override. **Discard** keeps the committed value. The policy survives local
+save/reopen and is included in the existing Cloud and compilation payloads.
+It adds to a Delay node's own duration; End has no successor and ignores it.
+
+The editable [API example](../../../../a2matex-runtime/examples/t13/README.md)
+also supports direct API checks. During settling, the previous attempt is already
+SUCCEEDED and the snapshot's nextNodeId is future work; only an actual RUNNING
+attempt identifies a started successor. Controls retain the saved deadline and
+never replay the successful node. No new endpoint or client-side sleep is needed.
+
 Use the [managed lifecycle guide](managed_runtime.md) for launch and per-request
 readiness. Opening the project list can leave Runtime stopped. Debounce
 automatic editor validation and discard a response for a draft revision that
 is no longer current.
 
-| Operation | Request body | How to use the response |
-|---|---|---|
-| `POST {apiBaseUrl}/workflow-validation` | Object with `editorGraph` | Render the returned validation status and diagnostics for that graph revision. |
+| Operation                                | Request body                                | How to use the response                                                                                                                                  |
+| ---------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST {apiBaseUrl}/workflow-validation`  | Object with `editorGraph`                   | Render the returned validation status and diagnostics for that graph revision.                                                                           |
 | `POST {apiBaseUrl}/workflow-compilation` | Object with `editorGraph` and `inputSchema` | Render `validation`. Cache a complete `runtimeIr` only if the same graph and schema revision is still current. Invalid source returns `runtimeIr: null`. |
 
 Both requests use `Content-Type: application/json` and the current bearer
 token. Capture the graph and schema as one source snapshot before compiling.
 For Test Run, send the exact successfully compiled IR through
 the run API and let admission validate it. Studio owns the draft and cache.
+
+## Controlled-loop compatibility
+
+Use the [editable workflow loop examples and Postman guide](workflow_loop_manual_test.md)
+to check compilation, conditional exit, repeated attempts and Pause/Resume/Cancel
+alongside canvas return-edge authoring. Tap coordinates in these examples
+are literal integers edited in the graph; run inputs supply the finite condition
+or explicit Delay duration.
+
+In Studio, configure the existing Switch value and ordered rules, connect the
+matching branch to the body, connect the body back to Switch, and connect default
+to End. For a forever loop use Literal boolean `true` with `IS_TRUE`; for a
+conditional loop use a Flow variable that the body can change. Save/reopen and
+undo/redo preserve the return edge. The canvas and Problems panel allow controlled
+loops and reject action-only cycles. No separate Loop node or iteration cap is
+required. The default bundled Runtime/catalog target is 0.2.0; still check the
+running Runtime's actual version before execution.
+
+Validation and compilation accept Switch-controlled return edges. Every cycle
+must pass a Switch; direct self-edges and returns to Start are invalid. The
+compiler preserves the return edges and derives `minimumRuntimeVersion: "0.2.0"`
+for cyclic graphs. A Switch in an acyclic graph retains its node-derived minimum.
+
+Runtime 0.2.0 executes controlled loops through the existing run APIs. Start once
+with a fresh request ID; the same RunGroup and device execution remain active
+across return edges. Pause/Resume preserves current values and retry position;
+Cancel ends repetition. Each invocation has a new attempt ID and sequence, while
+an ordinary new visit resets attemptNumber to 1. A forever loop has no iteration
+cap, but owner shutdown and Product authorization still stop further work.
+
+Check `/runtime-info` against the compiled minimum. Older 0.1.1 builds can
+validate/compile loops but reject their start with HTTP 422 `RUNTIME_INCOMPATIBLE`
+and `RUNTIME_VERSION_UNSUPPORTED` before device preflight or execution. Display
+the update requirement and do not retry it as a startup failure. A VALID
+compilation still does not replace run admission or guarantee eventual exit.
+
+Node-output bindings read the current confirmed successful snapshot. Once a
+producer's next begin is confirmed, its previous output is unavailable until
+another success; failed visits never fall back to stale output. Use Flow/Global
+variables explicitly to preserve values across producer revisits. Recent attempt
+history is retained/pruned through the existing storage policy; a gap does not
+mean the workflow restarted. Real-device/overnight loop performance acceptance
+and Studio return-edge authoring verification remain separate from Runtime tests.
+
+## Shared ADB setup
+
+Studio Test Run calls the Runtime's `POST /devices/refresh`; the Android
+Inspector has its own native ADB client. Both now share one executable selection
+in Electron main: process `A2MATEX_ADB_PATH`, then the development Studio `.env`,
+then Platform Tools beside the selected Runtime executable. Production packages
+must supply their platform's complete Platform Tools directory. The development
+`.env` is not the packaged ADB configuration.
+
+Studio passes `--adb-executable=<absolute-path>` on each managed launch. This
+reuses Runtime's existing configured-executable resolver; the standalone repo's
+YAML is not implicitly loaded. Keep local API credentials separate from ADB
+settings. Do not enable arbitrary ADB flags in workflow inputs.
+
+Use the [Linux/Windows setup and troubleshooting guide](../../../../a2matex-ide/README.md#adb-for-test-run-and-android-inspector).
+After changing the path, fully restart Studio, then refresh both device lists.
+If the executable is missing, show the ADB setup hint; do not treat this as an
+empty successful device inventory or restart the shared ADB server automatically.
+Studio's `adb_executable_selected` log identifies the selection source.
+
+Verified on Linux on 2026-11-30 with controlled ADB and a temporary execution
+store: Inspector and Runtime enumeration used the same executable, paths with
+spaces were passed intact, and the launch argument overrode YAML. No real phone
+commands were sent. Native Windows managed startup remains unverified; see the
+setup guide's existing Windows ownership-handshake limitation.
+
+## Key Event publisher configuration
+
+Runtime 0.1.1 adds `android.key_event`. The Backend catalog supplies a required
+`config.keyCode` enum with Enter, Search, Tab, Back and Home key names. Render one
+dropdown, save the exact KEYCODE_* value in config and keep bindings empty. Do
+not replace the existing Press Back/Home nodes. No additional local endpoint is
+needed: use the current validation, compilation and run APIs.
+
+Use the [Backend publisher setup contract](../../a2matex-backend/studio_project_workflow/android_key_event.md#6-studio-integration-handoff)
+for the catalog/UI details and the [Runtime implementation and manual checks](../f_device_commands/key_event_node.md)
+for local behavior and verification limits. Check the active Runtime's version
+and supportedNodes before enabling Test Run. Enter may insert a newline; a
+successful key dispatch does not confirm that an app submitted a form.
+
+## Read Text and Check Element publisher configuration
+
+Restart Studio after replacing its Runtime resource binary so the next managed
+launch uses the new build. The resource paths are
+`resources/runtime/linux-x64/a2matex-runtime` and
+`resources/runtime/win32-x64/a2matex-runtime.exe`. Both must report version 0.3.0
+and advertise `android.read_text` and `android.check_element`. Catalog definitions
+still come from the configured Backend; if they are absent, check publication
+and refresh/reload the existing catalog. Studio does not synthesize missing nodes
+from Runtime's supported list.
+
+Configure the nodes in this order:
+
+1. Add **Read Text** or **Check Element** from Android in the node palette.
+2. In **Inputs**, use **Resource ID**. Enter a complete value such as
+   `com.example:id/submit`, or choose Workflow input, Node output, Flow variable
+   or Run-group variable using the existing source selector.
+3. To pick a literal ID, click **Pick from device** (or **Re-pick**), select a
+   device and click an inspectable element in the captured screen. Click
+   **Use this resource ID** to apply it to the draft. A missing/invalid ID cannot
+   be applied. Selecting/recapturing/cancelling alone does not change the binding;
+   the explicit Apply replaces any dynamic source with a literal string.
+4. For **Check Element**, configure **Wait up to (ms)**. The default display is
+   `0 — check once`; **Default (0 ms — check once)** keeps the binding absent.
+   Enter 10000 to wait up to ten seconds, or choose another supported source.
+   Entering 0 explicitly preserves a literal zero. Clearing a literal removes
+   the binding. Fractional, negative, incomplete or oversized edits block Save.
+5. Click **Save**. **Discard** restores the committed values. No target mode or
+   selector-object config is needed. Opening/saving unrelated settings does not
+   insert an omitted wait. Existing bindings survive reopen, undo/redo, duplicate
+   and the normal local/Cloud source serialization paths.
+6. Connect consumers using their **Node output** source picker. A successful
+   eligible Read Text producer offers `text` to Input Text or Set Variable.
+   Check Element offers boolean `exists` to Switch or Set Variable, not to an
+   incompatible string input. Eligible producers can be earlier than the
+   immediate preceding node; graph execution order, not canvas position, decides.
+7. For presence routing, connect `Check Element → Switch`, choose
+   `Check Element · exists` as the Switch value and **Is true** for its found
+   branch. Connect Default to the missing branch. If using Equals instead, use
+   boolean true rather than string `"true"`. Both Check results are successful
+   attempts; actual capture failures use the node error policy.
+8. Validate/compile and Test Run through the existing controls. During a positive
+   wait, the first query is immediate and later captures follow a two-second
+   gap after each completed absence. Capture time counts toward the window.
+   One Check invocation is one attempt; SSE does not report each probe. Pause
+   remains at node boundaries; Cancel interrupts waiting/checking.
+
+Input Text accepts Vietnamese and other Unicode through the same `text` binding.
+Each Android device needs ADB Keyboard installed and selected; the Runtime checks
+selection without changing it. Follow the [Input Text setup guide](../f_device_commands/f5_input_text.md#7-vietnamese-setup-and-manual-verification)
+for Linux/Windows commands and exact-text acceptance. ASCII still uses its
+existing path. No Studio field, serializer or new API is required.
+
+Read Text requires exactly one visible match; empty exposed text is a valid empty
+string. It does not fall back to content descriptions, convert currency or use
+OCR. Check Element accepts multiple visible matches. Games drawn on an unexposed
+surface may provide no usable resource ID/text; picking a screen position is not
+proof that a query can read it. The existing advanced timeout may end a long
+search early and is not silently extended by Studio.
+
+For manual acceptance use a disposable test project/screen: read harmless text
+such as `1250` into a variable or focused Input Text destination, then test Check
+with a present ID, absent ID and delayed appearance. Verify the boolean and
+found/missing branch in committed attempts. For absent wait/default behavior,
+inspect the normal serialized graph/request rather than editing SQLite.
+A fresh Test Run must use a new request identity; an idempotent replay is not a
+fresh query. Exact timing/error cases are in the linked Runtime examples.
+
+Controlled component tests and the Linux managed Runtime compilation smoke verify
+these integration paths. Actual-device GUI behavior, live Backend catalog/Cloud
+round trips and native Windows execution require acceptance on those environments.
+No new endpoint, Studio polling timer or automatic catalog publication is added.
 
 ## Shutdown
 
@@ -74,11 +269,30 @@ Example request body for a valid Start → End graph:
     "schemaVersion": 1,
     "entryNodeId": "start",
     "nodes": [
-      {"id":"start","type":"flow.start","config":{},"bindings":{},"errorPolicy":"STOP","editor":{"x":0,"y":0}},
-      {"id":"end","type":"flow.end","config":{},"bindings":{},"errorPolicy":"STOP","editor":{"x":160,"y":0}}
+      {
+        "id": "start",
+        "type": "flow.start",
+        "config": {},
+        "bindings": {},
+        "errorPolicy": "STOP",
+        "editor": { "x": 0, "y": 0 }
+      },
+      {
+        "id": "end",
+        "type": "flow.end",
+        "config": {},
+        "bindings": {},
+        "errorPolicy": "STOP",
+        "editor": { "x": 160, "y": 0 }
+      }
     ],
     "edges": [
-      {"id":"e1","sourceNodeId":"start","sourcePort":"success","targetNodeId":"end"}
+      {
+        "id": "e1",
+        "sourceNodeId": "start",
+        "sourcePort": "success",
+        "targetNodeId": "end"
+      }
     ]
   }
 }
@@ -87,7 +301,7 @@ Example request body for a valid Start → End graph:
 HTTP 200 returns `status`, `errors`, `warnings`, and `truncated`.
 
 ```json
-{"status":"VALID","errors":[],"warnings":[],"truncated":false}
+{ "status": "VALID", "errors": [], "warnings": [], "truncated": false }
 ```
 
 The status can also be `VALID_WITH_WARNINGS` or `INVALID`. Render diagnostics
@@ -107,7 +321,12 @@ as validation. The graph limit is 1,048,576 bytes and the full request limit
 is 2,097,152 bytes.
 
 ```json
-{"type":"object","properties":{},"required":[],"additionalProperties":false}
+{
+  "type": "object",
+  "properties": {},
+  "required": [],
+  "additionalProperties": false
+}
 ```
 
 A completed request returns HTTP 200 with the validation result under
@@ -178,13 +397,13 @@ and selecting READY devices. The shared [POST /runs reference](managed_runtime.m
 contains the complete runnable request, full responses, limits, errors, and
 Postman steps together in one section. The request mapping is:
 
-| Start field | Studio value |
-|---|---|
-| requestId | A fresh lowercase UUID v4 for this new Run button intent. Keep it outside any retry function. |
-| runtimeIr | The successful compilation response's runtimeIr object for the captured graph/schema revision. |
-| devices | Non-empty ordered array of selected READY serials with their own input objects; no fixed count ceiling. |
-| devices[i].adbSerial | The exact selected serial returned by device refresh. |
-| devices[i].inputs | Captured workflow-input form values matching that compiled input schema; {} when empty. |
+| Start field          | Studio value                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------- |
+| requestId            | A fresh lowercase UUID v4 for this new Run button intent. Keep it outside any retry function.           |
+| runtimeIr            | The successful compilation response's runtimeIr object for the captured graph/schema revision.          |
+| devices              | Non-empty ordered array of selected READY serials with their own input objects; no fixed count ceiling. |
+| devices[i].adbSerial | The exact selected serial returned by device refresh.                                                   |
+| devices[i].inputs    | Captured workflow-input form values matching that compiled input schema; {} when empty.                 |
 
 Send the compiled object itself, without stringifying it separately or wrapping
 it in the compilation response. Use `Content-Type: application/json`, the
@@ -299,7 +518,10 @@ type RunSnapshot = {
   runGroup: { id: string; requestId: string; status: string };
 };
 const TERMINAL_RUN_STATES = new Set([
-  "SUCCEEDED", "FAILED", "CANCELLED", "INTERRUPTED",
+  "SUCCEEDED",
+  "FAILED",
+  "CANCELLED",
+  "INTERRUPTED",
 ]);
 const POLL_INTERVAL_MS = 1000;
 
@@ -311,24 +533,30 @@ async function prepareTestRun(
 ): Promise<StartRequest> {
   const captured = structuredClone({ editorGraph, inputSchema, devices });
   const compiled = await runtime.request<CompilationReply>(
-    "POST", "/workflow-compilation",
+    "POST",
+    "/workflow-compilation",
     { editorGraph: captured.editorGraph, inputSchema: captured.inputSchema },
   );
   if (compiled.status !== 200) throw compiled;
   if (
-    !["VALID", "VALID_WITH_WARNINGS"].includes(compiled.body.validation.status) ||
+    !["VALID", "VALID_WITH_WARNINGS"].includes(
+      compiled.body.validation.status,
+    ) ||
     compiled.body.runtimeIr === null
   ) {
     throw { operation: "compile", validation: compiled.body.validation };
   }
 
   const inventory = await runtime.request<InventoryReply>(
-    "POST", "/devices/refresh",
+    "POST",
+    "/devices/refresh",
   );
   if (inventory.status !== 200) throw inventory;
-  const ready = new Set(inventory.body.devices.filter(
-    (device) => device.status === "READY",
-  ).map((device) => device.adbSerial));
+  const ready = new Set(
+    inventory.body.devices
+      .filter((device) => device.status === "READY")
+      .map((device) => device.adbSerial),
+  );
   const serials = captured.devices.map((device) => device.adbSerial);
   if (serials.length === 0 || new Set(serials).size !== serials.length) {
     throw new Error("Select one or more distinct READY Android devices");
@@ -364,7 +592,8 @@ async function pollRun(
     let reply: HttpReply<RunSnapshot>;
     try {
       reply = await runtime.request<RunSnapshot>(
-        "GET", `/runs/${encodeURIComponent(runGroupId)}`,
+        "GET",
+        `/runs/${encodeURIComponent(runGroupId)}`,
       );
     } catch (error) {
       if (signal.aborted) return;
@@ -381,13 +610,13 @@ async function pollRun(
 
 Studio's controller owns the variables and calls these functions in order:
 
-| Controller step | State to retain |
-|---|---|
-| `pending = await prepareTestRun(...)` | Keep the returned body in the current Test Run intent before submission. Do not mutate it when the editor changes. |
-| `initial = await submitPreparedRun(runtime, pending)` | Store initial.runGroup.id immediately and render initial. Keep requestId linked to this result. |
-| `await pollRun(runtime, initial.runGroup.id, viewSignal, showSnapshot)` | Stop/replace the polling view safely. If initial is already terminal, skip polling. |
-| Start response uncertain | Keep pending and call submitPreparedRun with that same object after readiness; do not call prepareTestRun to retry. |
-| Publisher deliberately starts another test after settlement | Call prepareTestRun again to capture new intent and create a fresh UUID. |
+| Controller step                                                         | State to retain                                                                                                     |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `pending = await prepareTestRun(...)`                                   | Keep the returned body in the current Test Run intent before submission. Do not mutate it when the editor changes.  |
+| `initial = await submitPreparedRun(runtime, pending)`                   | Store initial.runGroup.id immediately and render initial. Keep requestId linked to this result.                     |
+| `await pollRun(runtime, initial.runGroup.id, viewSignal, showSnapshot)` | Stop/replace the polling view safely. If initial is already terminal, skip polling.                                 |
+| Start response uncertain                                                | Keep pending and call submitPreparedRun with that same object after readiness; do not call prepareTestRun to retry. |
+| Publisher deliberately starts another test after settlement             | Call prepareTestRun again to capture new intent and create a fresh UUID.                                            |
 
 Do not clear pending unconditionally in a finally block. A transport failure or
 500 can leave an admitted run executing. The adapter's owner/readiness recovery
@@ -396,18 +625,18 @@ pending, Editor Graph, Runtime IR, persisted draft data, or UI logs.
 
 ### Handle POST results in the UI
 
-| Result | UI behavior |
-|---|---|
-| 201 | A new run exists. Render and poll it; never equate admission with success. |
-| 200 | Existing run returned. Render its state; no actions executed again. A SUCCEEDED replay is an old completed result. |
-| 400 / 413 | Show the request/selection/size problem and fix it. Do not relaunch a healthy process. |
-| 401 | Refresh actual owner/session readiness and credentials; retain pending run identity. |
-| 409 RUNTIME_BUSY | Show the active run or wait for it to settle before retrying the same pending intent. |
-| 422 with validation | Render diagnostic message/path/node fields. Fix/recompile or use a compatible Runtime build. |
-| 422 device-availability code | Refresh selection and highlight every unavailableDevices index/serial and safe reason. No run was admitted. |
-| 503 ADB_UNAVAILABLE | Show device-subsystem failure; retry after ADB is fixed. |
-| 503 INTERNAL_ERROR | Runtime is stopping. Follow owner replacement rules and obtain fresh credentials. |
-| 500 or lost response | Keep pending. Restore actual readiness and resolve with the original ID; do not automatically create another run. |
+| Result                       | UI behavior                                                                                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| 201                          | A new run exists. Render and poll it; never equate admission with success.                                         |
+| 200                          | Existing run returned. Render its state; no actions executed again. A SUCCEEDED replay is an old completed result. |
+| 400 / 413                    | Show the request/selection/size problem and fix it. Do not relaunch a healthy process.                             |
+| 401                          | Refresh actual owner/session readiness and credentials; retain pending run identity.                               |
+| 409 RUNTIME_BUSY             | Show the active run or wait for it to settle before retrying the same pending intent.                              |
+| 422 with validation          | Render diagnostic message/path/node fields. Fix/recompile or use a compatible Runtime build.                       |
+| 422 device-availability code | Refresh selection and highlight every unavailableDevices index/serial and safe reason. No run was admitted.        |
+| 503 ADB_UNAVAILABLE          | Show device-subsystem failure; retry after ADB is fixed.                                                           |
+| 503 INTERNAL_ERROR           | Runtime is stopping. Follow owner replacement rules and obtain fresh credentials.                                  |
+| 500 or lost response         | Keep pending. Restore actual readiness and resolve with the original ID; do not automatically create another run.  |
 
 Errors have the shared error envelope and may include bounded validation.
 Preserve HTTP status and parsed error code instead of relying only on messages.
@@ -438,10 +667,10 @@ device execution independently.
 
 The two [shared snapshot APIs](managed_runtime.md#run-snapshot-apis) are available:
 
-| Studio action | Request | Result handling |
-|---|---|---|
-| Find the current run after opening the execution view | `GET {apiBaseUrl}/runs/active` | 200 supplies the active snapshot; 404 means the view has no active run. |
-| Refresh a known run or inspect retained history | `GET {apiBaseUrl}/runs/{runGroupId}` | 200 supplies that saved run, including its terminal result; 404 means that ID is absent from this store. |
+| Studio action                                         | Request                              | Result handling                                                                                          |
+| ----------------------------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| Find the current run after opening the execution view | `GET {apiBaseUrl}/runs/active`       | 200 supplies the active snapshot; 404 means the view has no active run.                                  |
+| Refresh a known run or inspect retained history       | `GET {apiBaseUrl}/runs/{runGroupId}` | 200 supplies that saved run, including its terminal result; 404 means that ID is absent from this store. |
 
 Keep the RunGroup ID separate from the request ID, graph node IDs, and selected
 device IDs. Use one native per-request readiness check and current bearer token
@@ -498,12 +727,12 @@ integration contract rather than reading service implementation details.
    an older buffered state over the newer watermarked view. Studio implements that client
    reconciliation and its tests.
 
-| Event | Studio use |
-| --- | --- |
-| RUN_GROUP_STATE_CHANGED | Update the matching run status from committed data. A completed node on one device does not itself complete the group. |
-| DEVICE_EXECUTION_STATE_CHANGED | Update that member's status/next position. nextNodeId alone does not prove a node is running. |
-| NODE_ATTEMPT_STATE_CHANGED | Highlight the matching device's running node or display the saved terminal attempt/output/error. A Screenshot output supplies artifactId for the existing download API. |
-| NODE_RETRY_SCHEDULED | Show the planned next attempt/delay for the same node. Do not implement a client-side retry dispatch. |
+| Event                          | Studio use                                                                                                                                                              |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| RUN_GROUP_STATE_CHANGED        | Update the matching run status from committed data. A completed node on one device does not itself complete the group.                                                  |
+| DEVICE_EXECUTION_STATE_CHANGED | Update that member's status/next position. nextNodeId alone does not prove a node is running.                                                                           |
+| NODE_ATTEMPT_STATE_CHANGED     | Highlight the matching device's running node or display the saved terminal attempt/output/error. A Screenshot output supplies artifactId for the existing download API. |
+| NODE_RETRY_SCHEDULED           | Show the planned next attempt/delay for the same node. Do not implement a client-side retry dispatch.                                                                   |
 
 A 200 response is an open connection, not a completed JSON response. Initial
 headers arrive even when idle. Use bounded connect/header deadlines, then read
@@ -564,10 +793,22 @@ Studio JSON client has a 2 MiB response cap; artifact retrieval needs its own
    A null continuation is not a terminal-run signal. Keep one read outstanding
    per view and stop on disposal/terminal-history refresh; discard stale replies
    after switching run/device.
+   The response also returns `historyTruncated` and `firstRetainedSequence` on every page.
+   Show “Older step details have expired” when truncation is true; this does not
+   mean the run failed. The minimum is global to the selected device, not just
+   the page. A requested boundary may have been pruned: accept the next retained
+   rows and use the server continuation. Keep these numeric attempt sequences
+   separate from SSE cursors and their 410 snapshot-repair flow.
 4. A successful Screenshot output supplies artifactId. Fetch the PNG with the
    existing native Bearer artifact request and preview/asset bridge. No SQL,
    output-discovery debug endpoint or image path is required. Set Variable still
    returns `{}`; scope maps are not exposed by history.
+   Runtime retains a bounded screenshot cache (256 MiB/1,024 owned files).
+   Successful old output may contain an expired ID: show image unavailable on
+   404 without changing run status or recapturing. Download desired images
+   promptly; any external saved copy is outside Runtime retention. A live
+   transfer remains pinned until it closes, while a variable containing an ID
+   does not pin the file. No new API request field is needed.
 5. Show HTTP/read failures separately from execution errors. Known empty history
    is200; unknown execution404. Neither restarts work. A cancelled page request
    cancels that read only; Pause/Resume/Cancel remain separate run actions.

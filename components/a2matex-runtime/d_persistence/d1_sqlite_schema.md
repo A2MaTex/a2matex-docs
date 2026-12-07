@@ -135,8 +135,13 @@ verify cross-row ownership and lifecycle transitions.
   enforces the single active run even if two write callers race.
 - A unique index on `(run_group_id, adb_serial)` prevents duplicate devices.
 - A unique index on `(device_execution_id, sequence)` supports attempt paging.
-  Another on `(device_execution_id, node_id, attempt_number)` protects retry
-  identity. A partial unique index permits one RUNNING attempt per device.
+  A partial unique index permits one RUNNING attempt per device. The initial
+  migration also enforced `(device_execution_id, node_id, attempt_number)`;
+  T03's `20261129114432_repeated_node_visits.sql` removes that lifetime rule
+  without changing the original migration. New visits use fresh attempt UUIDs
+  and increasing sequences; checkpoint services enforce predecessor/retry rules
+  and the worker's expected sequence. See the
+  [T03 contract](../../../workflow_automation_improvements/t03_repeated_visit_identity.md).
 - Event replay uses its primary cursor index. Avoid extra indexes until a
   required query warrants one.
 - Set foreign keys so a device cannot outlive its group or an attempt outlive

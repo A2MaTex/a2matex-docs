@@ -33,6 +33,14 @@ authoring support before exposing these forms.
 | Literal in Set Variable | `{"kind":"LITERAL","value":0}` | String, finite number, or boolean. |
 | Workflow input in Set Variable | `{"kind":"WORKFLOW_INPUT","inputName":"message"}` | Validate the name shape at authoring time. The project input schema and supplied value are checked at executable admission. |
 
+Runtime 0.2.0 keeps one current output snapshot per producer across controlled
+loop visits. A denied/parked or unconfirmed begin preserves the prior confirmed
+snapshot; confirmed begin invalidates it before inputs resolve. Only confirmed
+success publishes a replacement. Failure/retry/timeout never exposes the older
+snapshot as fresh output. First-use success-edge checks and the prohibition on
+self NODE_OUTPUT reads still apply. Explicit Flow/Global assignments retain
+their own values across revisits and Pause/Resume, within the existing RAM scopes.
+
 There is one Set Variable node type, `flow.set_variable`. Its
 `config.scope` selects `FLOW` for the current device execution or
 `RUN_GROUP` for Global within the current run. Studio defaults it to `FLOW`, saves it explicitly,

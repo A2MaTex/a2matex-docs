@@ -83,8 +83,8 @@ inside a project or workflow directory.
 The [J1 Production API family](../j_protected_execution/j1_production_contracts.md#4-runtime-production-endpoint-inventory)
 adds public package-schema inspection, authorization-session preparation and
 protected Product runs. J4/J10/J11 implement inspection, preparation and initial
-Product start/read/control. Renewal, Product SSE and reauthorization remain later
-deliveries. Its
+Product start/read/control. J12 renewal and J13 authorization reads/Product SSE
+are implemented; fresh-session reauthorization remains deferred. Its
 exact routes/DTOs, Backend response differences and safe Product projections
 are defined in J1; Development request/response shapes below remain unchanged.
 J1's package calls use `X-A2MaTeX-Package-Directory` for a percent-encoded
@@ -424,6 +424,14 @@ in YAML, environment, CLI, client settings or this request. No fixed count ceili
 silent deduplication/filtering or automatic CPU/RAM-based reduction is permitted.
 H4 transfers the complete admitted list to H3 in one owned handoff. A5 owns device failure isolation.
 
+A new admission returns HTTP 201 with a snapshot frozen inside the admission
+transaction, before worker dispatch: devices are QUEUED and its cursor precedes
+all node messages. Handoff still completes before the response. The workflow can
+already be finished when the client receives that frozen snapshot. Replayed
+request IDs return HTTP 200 with a current snapshot. Do not add a disposition
+field, mix an older cursor into a later snapshot, or use POST replay to start
+again. This boundary lets Studio replay startup messages from the 201 cursor.
+
 Admission success returns an `ExecutionSnapshot`. Semantic rejection returns
 an A6 top-level error and, when validation produced actionable diagnostics, a
 bounded `validation` object using the result shape in section 6.
@@ -568,7 +576,7 @@ against its saved CANCELLED record returns 200 without changing it.
 
 ### Planned Product authorization read
 
-`GET /product-runs/{runGroupId}/authorization` is **specified, not implemented**
+`GET /product-runs/{runGroupId}/authorization` is **implemented**
 by [J13](../j_protected_execution/j13_authorization_state_signals.md#3-public-authorization-get).
 It requires local Bearer, a canonical UUID and no body/query/Last-Event-ID.
 An optional package-directory header is normalized without filesystem access.
@@ -613,26 +621,30 @@ data: {"cursor":"42","type":"NODE_ATTEMPT_STATE_CHANGED","occurredAt":"2026-10-2
 
 The implemented Development stream is Runtime-wide and unfiltered among
 Development executions. J11 filters all Product rows from this surface; [J13](../j_protected_execution/j13_authorization_state_signals.md)
-specifies the separate safe `/product-events` projection; it remains unimplemented. Filtering preserves global cursor gaps and existing
+implements the separate safe `/product-events` projection. Filtering preserves global cursor gaps and existing
 replay/heartbeat behavior. The client filters delivered Development events using event
 correlation fields. A7 does not add per-device cursors, log messages, command
 events, or artifact events.
 
-### Planned Product event stream
+### Product event stream
 
-`GET /product-events` is **specified, not implemented** by
+`GET /product-events` is **implemented** by
 [J13](../j_protected_execution/j13_authorization_state_signals.md#8-product-sse-request-replay-and-lifecycle).
 It reuses local Bearer, exact SSE Accept/Last-Event-ID semantics, event/heartbeat
 framing, no-store, write deadlines, replay/retention and owner cancellation above.
 Reject body and every query, including a bare trailing question mark; normalize
 an optional package-directory header without using it as a filter or file root.
 
-Only safe Product group/device states and the two A6 authorization types are
-visible. All Development and internal Product attempt/retry rows are suppressed.
+Only safe Product group/device states, the two A6 authorization types and
+configured PUBLISHER_MESSAGE are visible. All Development and internal Product attempt/retry rows are suppressed.
 Projection rebuilds allowed payloads and strips node/attempt/nextNodeId/output/
 private-error fields before writing. The Development endpoint remains unchanged.
 Both use one global cursor: gaps are expected and hidden rows advance only the
 server's scan position. No hidden ID is placed in a heartbeat.
+
+A new Product 201 returns the frozen admission snapshot/cursor. Subscribe from
+that cursor directly to receive retained startup messages. Exact start replay is
+current 200 history; it never redispatches and is not an archive of initial text.
 
 Repair 410 using a full ProductSnapshot and its cursor, not the bare authorization
 GET. When active read returns 404, open without Last-Event-ID then re-read active
@@ -654,6 +666,10 @@ current node set, the only exposed artifact type is a validated PNG screenshot.
   UI dumps, and log downloads are not part of v1.
 - Missing metadata or content returns `RESOURCE_NOT_FOUND`; Runtime never
   accepts a caller-provided path.
+- T05 storage retention may expire an earlier committed artifact while its run
+  and output ID remain. The existing 404 also covers expiration. Download handles
+  are pinned until Close; clients should save any needed external copy promptly.
+  No new cleanup/export endpoint or raw Product download permission is added.
 
 ## 12. Reduced and deferred surface
 

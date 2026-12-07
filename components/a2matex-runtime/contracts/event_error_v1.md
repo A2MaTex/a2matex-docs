@@ -6,9 +6,13 @@
 
 **Product extension status:** J11 classification/privacy and J12 renewal are
 implemented. [J13](../j_protected_execution/j13_authorization_state_signals.md)
-specifies the two additional persisted authorization types, atomic public state
-and Product-only SSE; those J13 changes are not implemented by this document.
-The existing Development stream keeps its original four event types.
+implements the two additional persisted authorization types, atomic public state
+and Product-only SSE.
+The Development stream implements five event types: its original four technical
+types plus PUBLISHER_MESSAGE, persisted and delivered under
+[T22](../../../workflow_automation_improvements/t22_runtime_publisher_messages.md).
+Product messages are durable but remain suppressed from Development SSE.
+J13 Product delivery is implemented; Launcher consumption/UI acceptance remains separate.
 
 ## 1. Purpose
 
@@ -34,7 +38,7 @@ Every persisted execution event contains exactly:
 | Field | Type | Rule |
 |---|---|---|
 | `cursor` | String | Positive decimal, opaque to clients, strictly increasing Runtime-wide |
-| `type` | EventType | Four implemented types; planned J13 persistence adds the two authorization types below |
+| `type` | EventType | Five implemented types including PUBLISHER_MESSAGE; J13 plans two authorization types |
 | `occurredAt` | Timestamp | A1 UTC RFC 3339 millisecond format |
 | `runGroupId` | UUID | Required on every event |
 | `deviceExecutionId` | UUID | Required except for RunGroup events and the planned two group-only authorization types |
@@ -54,8 +58,8 @@ The A6 cursor and A5 `NodeAttempt.sequence` have different purposes:
 
 ## 3. Event types and payloads
 
-The implemented Development event set is exactly these four types. The J13
-persistence extension and separate Product projection follow below:
+The implemented Development event set is the following four technical types plus
+PUBLISHER_MESSAGE below. J13 authorization/Product extensions remain planned:
 
 ### `RUN_GROUP_STATE_CHANGED`
 
@@ -121,9 +125,37 @@ Payload:
 `nextAttemptNumber` is 2 through 3. `delayMs` is 0 through 60,000 and must
 match the admitted A2 retry policy.
 
-### Planned J13 authorization types and Product projection
+### Publisher-message type (T20/T22)
 
-These types are **specified, not implemented**. Their exact shared object,
+PUBLISHER_MESSAGE requires runGroupId and deviceExecutionId, but omits nodeId
+and nodeAttemptId, including internally. Its exact payload is:
+
+```json
+{
+  "outcome": "SUCCESS",
+  "message": "Submit button tapped"
+}
+```
+
+Outcome is exactly SUCCESS or FAILURE. Message is a nonempty configured static
+string, at most 1024 UTF-8 bytes, valid Unicode with no NUL. No extra keys, raw
+error, output, interpolation or technical node metadata. Text is explicitly
+publisher-approved for customer disclosure; it is the narrow intentional
+exception to the ban on arbitrary protected workflow content in public events.
+
+T22 appends at most one eligible message in the existing finish transaction,
+after the attempt-state event and before any device/group terminal events. Retry
+failures emit nothing until final; controls/crash recovery fabricate no message.
+Rollback emits nothing and finalized-attempt replay appends nothing. No new log
+table/receipt/attempt FK. Ordinary cursor, payload-size and retention rules apply.
+This is implemented by T22, using the semantics and cross-platform fixtures from
+[T20](../../../workflow_automation_improvements/t20_backend_publisher_messages.md).
+Migration `20261206013159_publisher_messages.sql` preserves existing rows, cursors,
+replay state and the attempt index; Down refuses while publisher rows remain.
+
+### J13 authorization types and Product projection
+
+These types are **implemented**. Their exact shared object,
 validation, migration, state transitions and publication ownership are defined
 in [J13](../j_protected_execution/j13_authorization_state_signals.md#4-exact-product-event-contract).
 
@@ -140,12 +172,15 @@ grant no-op emit no event. EXPIRED is published only after existing settlement
 and definition-release confirmation. ENDED shares the existing terminal/recovery
 transaction. No new per-node persistence or operational-log event is introduced.
 
-The dedicated planned `/product-events` stream delivers Product group events
+The implemented journal permits seven persisted types. The dedicated
+`/product-events` stream delivers Product group events
 with `{status}`, Product device events with `{status}` and optional fixed safe
-terminal error, plus the two authorization types. It strips nextNodeId and all
-node/attempt/output/crypto fields. It suppresses Product attempt/retry rows and
+terminal error, the two authorization types and safe PUBLISHER_MESSAGE: five
+public Product kinds. It strips nextNodeId and all node/attempt/output/crypto
+fields. Publisher messages are rebuilt with their exact two-field payload and
+device correlation. It suppresses Product attempt/retry rows and
 all Development rows. The existing `/events` stream suppresses all Product rows
-and retains its original four-type contract.
+and delivers the original four types plus Development publisher messages. J13 must preserve that five-type Development contract.
 
 Both streams use the same global journal/cursor/floor and I3/I4 delivery bounds.
 Known hidden rows advance only the internal scan position; visible frame IDs can
@@ -244,6 +279,12 @@ An event or error must not contain:
 - raw stdout/stderr, stack traces, or external-service responses;
 - artifact bytes, uncontrolled paths, or arbitrary local filenames; or
 - values copied from untrusted input into a message.
+
+The planned PUBLISHER_MESSAGE is the explicit exception for validated static
+publisher-authored text copied from admitted common node policy. It never permits
+runtime input/variable/error interpolation or arbitrary raw workflow disclosure.
+Its text can intentionally describe a workflow step; authors must treat it as
+customer-visible rather than secret content.
 
 Node output is allowed only in `NODE_ATTEMPT_STATE_CHANGED` after A2 output
 validation. Screenshot output contains only `artifactId`.

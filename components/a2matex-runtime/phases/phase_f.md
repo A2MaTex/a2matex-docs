@@ -31,6 +31,15 @@ flowchart LR
 | F9 | [Executable node handler registry](../f_device_commands/f9_handler_registry.md) | Local completion criteria met. Runtime Info exposes the actual executable registry, now including G19 Screenshot. |
 | F10 | [Long Press on a selected Android device](../f_device_commands/f10_long_press.md) | All three modes implemented and registered. Remaining native and live acceptance pending. |
 
+### Additive handler specification
+
+[Android Key Event](../f_device_commands/key_event_node.md) adds one configurable
+`android.key_event` node using the Backend's fixed key list. Runtime code is
+implemented and checked with existing Linux regressions and a controlled smoke
+run. No new focused tests were added under the user's selected scope. Native
+Windows and live app behavior remain unverified. F6's Press Back/Home nodes and
+completed subphase numbering remain unchanged; the default Runtime version is 0.1.1.
+
 ## Verification and Phase G handoff
 
 Linux automated checks cover handlers, controlled ADB subprocesses, API

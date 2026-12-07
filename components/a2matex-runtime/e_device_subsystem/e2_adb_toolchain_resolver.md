@@ -58,6 +58,16 @@ Run the focused checks with `go test ./internal/config ./internal/platform/adb`
 from the Runtime checkout.
 
 On Linux, an example override is `/opt/android/platform-tools/adb`.
+The Runtime also accepts `--adb-executable <absolute-path>` at launch. A
+non-empty argument overrides `adb.executable_path` from YAML/JSON and uses the
+same path validation and resolver. Without the argument, existing file/default
+behavior is unchanged. This is a launch-time override; no host path is compiled
+into the binary and Runtime does not automatically read Studio's `.env`.
+
+Studio reads its shared `A2MATEX_ADB_PATH` setting and forwards the selected
+executable with this argument. Its Android Inspector uses that same selection;
+see the [Studio setup guide](../../../../a2matex-ide/README.md#adb-for-test-run-and-android-inspector).
+
 Configuration loading checks the setting types and path syntax. Filesystem
 and process checks take place when a device operation first needs ADB. Use
 the path as a file path directly. Shell expansion, executable arguments

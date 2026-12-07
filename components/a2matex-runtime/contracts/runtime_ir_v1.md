@@ -14,8 +14,10 @@ Submission or Product Release.
 
 Runtime IR contains execution semantics only. A compiler omits the entire Editor
 Graph `editor` object, including canvas coordinates,
-labels, and descriptions. The local Editor Graph validator checks that
-metadata as part of the authoring document. Device actions use the executable
+labels, names, display modes and descriptions. Backend and local Editor Graph
+validators require only a JSON-object editor container, preserving arbitrary
+presentation properties without interpreting them. Studio validates its own
+canvas fields. Device actions use the executable
 node inputs. Runtime IR also excludes viewport state, selection, colors,
 timestamps, publisher identity, device selection, and execution input values.
 
@@ -30,7 +32,7 @@ Every Runtime IR v1 document contains exactly these fields:
 | Field | Contract |
 |---|---|
 | `formatVersion` | Integer constant `1` |
-| `minimumRuntimeVersion` | Strict `major.minor.patch` SemVer required by all nodes |
+| `minimumRuntimeVersion` | Strict `major.minor.patch` SemVer required by nodes and core graph features |
 | `metadata` | Strict object containing `sourceGraphSchemaVersion` |
 | `entryNodeId` | ID of the single `flow.start` node |
 | `inputSchema` | Reduced schema for per-device workflow inputs |
@@ -100,11 +102,26 @@ conversion.
 
 ## 4. Names and identifiers
 
-Node and edge IDs use:
+Workflow identifiers match the Backend contract: trim leading/trailing
+ECMAScript whitespace, require a non-empty value, and allow at most 100 UTF-16
+code units after trimming. Interior spaces, Unicode and punctuation are allowed;
+IDs are opaque references rather than display names or filesystem paths. This
+rule covers node/edge IDs, entry node, edge endpoints/source ports and
+`NODE_OUTPUT.nodeId` references. Switch rule IDs retain their separate UUID rule.
 
-```regex
-^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$
-```
+Editor Graph decoding and direct Runtime IR admission normalize these references
+before checking duplicates, topology, output references or execution. The compiler
+preserves the normalized IDs. Internal execution/checkpoint/event validators use
+the same canonical rule; Runtime-generated run/device/attempt IDs remain UUIDs.
+Do not truncate overlong IDs or rewrite them to slugs. Diagnostic-path redaction
+and artifact file-key validation retain their own independent safety rules.
+
+Studio's run snapshot, attempt-history and SSE response schemas use the same
+workflow ID rule; they must not reintroduce the former restricted regex.
+Verified on 2026-11-30: a Backend-compiled flow with padded input references,
+interior spaces and Unicode produced matching Runtime-compiled IR, passed run
+admission and completed all four steps with matching SQLite attempt IDs. The
+device was controlled test infrastructure; no real Android actions were sent.
 
 Field names use:
 
@@ -134,6 +151,8 @@ Each node contains exactly:
 | `config` | Static object validated by the node's config contract |
 | `inputs` | Map from handler input field to one input source |
 | `timeoutMs` | Effective per-attempt integer timeout from 1 to 600,000 |
+| `postDelayMs` | Optional integer from 0 to 300,000; omitted/zero means no success pacing; positive values require Runtime 0.3.0 |
+| `messages` | Implemented by Backend T20 and Runtime T22: optional strict success/failure static-text object; nonempty configured text requires Runtime 0.3.0 and a matching T22 build |
 | `retryPolicy` | Strict object containing `maxAttempts` and `delayMs` |
 | `errorPolicy` | `STOP` or `ERROR_BRANCH` |
 
@@ -160,6 +179,43 @@ retry field resolves independently to the following default:
   "delayMs": 0
 }
 ```
+
+T13 adds common node-level `postDelayMs`. The compiler preserves positive values
+and omits absent/zero values. Runtime waits after confirmed success and RAM output
+publication, before the selected successor; this is outside attempt timeout/retry.
+Switch uses its selected route, and Delay duration is additive. End has no
+successor and does not wait, though its positive encoded field still requires 0.3.0.
+No delay is applied to failed retries or final error routing. The deadline is
+RAM-only; Pause retains it and paused time counts. Resume waits only its remainder.
+Cancel, owner exit and Product expiry interrupt waiting without replaying the
+successful action. See [T13](../../../workflow_automation_improvements/t13_runtime_post_delay.md).
+
+### Publisher-message policy — T20/T22
+
+[T20](../../../workflow_automation_improvements/t20_backend_publisher_messages.md)
+specifies optional root-level `messages` with only optional `success` and `failure`
+strings. Each is at most 1024 decoded UTF-8 bytes, well-formed Unicode and without
+NUL. Empty strings disable their outcome. Preserve text exactly, without trimming,
+interpolation or markup execution. Compiler output omits empty outcomes and omits
+the object if neither remains; source and IR validation use the same bounds.
+This is common execution policy, not `config`, `inputs`, `editor` or handler output.
+
+Any preserved nonempty message independently raises the minimum to at least
+0.3.0, alongside definition/loop/post-delay floors. No formatVersion change or
+new capability. Current 0.3.0 builds without T22 do not support the field merely
+because their application version matches; align actual Runtime/client builds.
+Backend validation/compilation and Runtime decode/local compilation/admission and
+execution are implemented under T20/T22. Use a rebuilt T22 binary: earlier 0.3.0
+binaries still reject the field. Controlled Linux API/SSE and protected-package
+acceptance are recorded in the [T22 specification](../../../workflow_automation_improvements/t22_runtime_publisher_messages.md).
+Actual Studio bundle/native Windows/real-device acceptance remains separate.
+
+The shared finish path emits configured success after a confirmed successful
+visit or failure after retry decisions are final, in the same state transaction.
+No transient retry, cancellation, owner-loss, authorization-stop or crash-recovery
+message is fabricated. Repeated visits may each emit; replay appends nothing.
+The safe event/privacy contract is defined in
+[A6's publisher event](event_error_v1.md#publisher-message-type-t20t22).
 
 `maxAttempts` is 1–3 and includes the first attempt. `delayMs` is 0–60,000.
 The timeout applies separately to each attempt; `delayMs` is the wait after a
@@ -267,7 +323,8 @@ Semantic rules:
 - At least one reachable `flow.end` exists.
 - End has no outgoing edge.
 - Every node is reachable from Start.
-- The graph is acyclic.
+- Every cycle passes a `flow.switch`; removing Switch nodes and incident edges
+  leaves no cycle. Direct self-edges, including Switch-to-itself, are invalid.
 - Every ordinary non-End node has exactly one `success` edge.
 - `flow.switch` has exactly one outgoing edge for each ordered rule ID and one
   `default` edge; it has no `success` edge.
@@ -278,6 +335,16 @@ Semantic rules:
 - Execution is sequential within one device; arbitrary parallel branches are
   unsupported.
 
+Backend T06 and Runtime T07 implement this controlled-cycle validation/compiler
+policy. Runtime T08 implements repeated execution in the normal 0.2.0 build.
+Return edges retain the same RunGroup/device identity; each invocation receives
+a fresh attempt UUID and increasing device sequence. An ordinary new visit
+resets its retry number to 1. Current-output snapshots are invalidated after
+confirmed begin and replaced only after confirmed success; no visit history is
+retained in RAM. Pause/Resume and protected dispatch gates remain in force.
+An older 0.1.1 build rejects cyclic IR before preflight, persistence or dispatch.
+Full manual/API and overnight performance acceptance remain T09/T11.
+
 ## 8. Capabilities and compatibility
 
 `requiredCapabilities` is the deduplicated union of capabilities from all node
@@ -286,7 +353,14 @@ each definition's capability list. The publisher cannot add or remove entries.
 Runtime recomputes and compares the union before execution.
 
 `minimumRuntimeVersion` is the highest minimum version required by the included
-node contracts. Runtime requires all three conditions:
+node contracts and used core graph features. A cyclic graph requires at least
+`0.2.0`; a higher node minimum still wins. An acyclic graph, including one with a
+Switch, retains the node-derived minimum. Backend T06 emits this requirement;
+Runtime T07 independently derives it at admission, rejecting forged lower minima.
+T13 additionally derives a 0.3.0 floor for any positive post-delay. The installed
+application target is 0.3.0 through T24; zero-only older workflows retain their
+feature-derived minimum rather than inheriting the application version.
+Runtime requires all three conditions:
 
 1. `formatVersion` is supported.
 2. Installed Runtime SemVer is at least `minimumRuntimeVersion`.
@@ -312,6 +386,7 @@ for Tap, Swipe, and Long Press.
 | `android.swipe` | Mode-specific endpoints and duration | `{}` | `success`, `error` | 30,000 | `STOP`, `ERROR_BRANCH` | `android.device.control` |
 | `android.long_press` | Mode-specific point and duration | `{}` | `success`, `error` | 30,000 | `STOP`, `ERROR_BRANCH` | `android.device.control` |
 | `android.input_text` | `text: string[0..10000]` | `{}` | `success`, `error` | 30,000 | `STOP`, `ERROR_BRANCH` | `android.device.control` |
+| `android.key_event` | `{}`; required `config.keyCode` from the [five-key list](../f_device_commands/key_event_node.md#1-contract-and-boundaries) | `{}` | `success`, `error` | 30,000 | `STOP`, `ERROR_BRANCH` | `android.device.control` |
 | `android.press_back` | `{}` | `{}` | `success`, `error` | 30,000 | `STOP`, `ERROR_BRANCH` | `android.device.control` |
 | `android.press_home` | `{}` | `{}` | `success`, `error` | 30,000 | `STOP`, `ERROR_BRANCH` | `android.device.control` |
 | `android.screenshot` | `targetMode: FULL_SCREEN, ABSOLUTE_PIXELS, or SCREEN_PERCENT` with [mode-specific inputs](../f_device_commands/f7_screenshot.md#1-node-contract) | `artifactId: string[1..]` | `success`, `error` | 30,000 | `STOP`, `ERROR_BRANCH` | `android.screen.capture` |
@@ -343,7 +418,8 @@ It constructs the envelope as follows:
 - set `formatVersion` to `1` and copy Editor Graph `schemaVersion` into
   `metadata.sourceGraphSchemaVersion`;
 - copy `entryNodeId`, Input Schema, and edges in their existing array order;
-- derive `minimumRuntimeVersion` from the referenced Node Definitions;
+- derive `minimumRuntimeVersion` from the referenced Node Definitions and the
+  0.2.0 core feature floor when the graph contains a directed cycle;
 - compile nodes in Editor Graph array order;
 - derive `requiredCapabilities` by first-occurrence deduplication.
 
@@ -354,8 +430,10 @@ For every node, the compiler:
 3. maps every binding `kind` to the corresponding Runtime IR input `source`;
 4. writes `timeoutMs = node.timeoutMs ?? definition.defaultTimeoutMs`;
 5. writes `retryPolicy.maxAttempts = node.retryPolicy.maxAttempts ?? 1`;
-6. writes `retryPolicy.delayMs = node.retryPolicy.delayMs ?? 0`; and
-7. omits the complete Editor Graph `editor` object and every catalog-only field.
+6. writes `retryPolicy.delayMs = node.retryPolicy.delayMs ?? 0`;
+7. preserves positive post-delay and canonical
+   nonempty messages with their independent feature minimum; and
+8. omits the complete Editor Graph `editor` object and every catalog-only field.
 
 Set Variable, Wait Variable, Switch, variable sources, targeting modes, and
 dynamic Switch ports follow Sections 6, 7, and 9. Any validation or compilation
@@ -371,7 +449,8 @@ Runtime validates the complete document before creating an active execution:
 3. Validate reduced schemas, identifiers, sizes, and policy bounds.
 4. Resolve each node contract and validate config, input names, handler, ports,
    policies, and literal values.
-5. Validate edge endpoints, Start/End rules, reachability, and acyclicity.
+5. Validate edge endpoints, Start/End rules, reachability, and controlled cycles
+   (implemented in T07; see the execution rollout note in Section 7).
 6. Type-check every input source, including node-output producer dominance and
    variable destination compatibility.
 7. Recompute capabilities and minimum Runtime compatibility.

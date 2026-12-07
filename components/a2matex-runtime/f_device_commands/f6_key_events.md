@@ -27,6 +27,11 @@ outcomes, and the node's error policy.
 
 ## 1. Node and invocation contracts
 
+The separately specified [configurable Key Event node](key_event_node.md) is an
+additive extension. It does not replace either F6 node or relax their empty-config
+contracts. The new handler is implemented in the default 0.1.1 build; native
+and live-app verification remain separate from the controlled checks.
+
 | Node type and handler key | A4 command | Fixed key |
 |---|---|---|
 | `android.press_back` | `PRESS_BACK` | `KEYCODE_BACK` |

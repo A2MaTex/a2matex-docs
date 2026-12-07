@@ -119,7 +119,8 @@ alias. Register inside the existing `/api/v1` group.
 ## 3. Exact response and node-attempt semantics
 
 Success is HTTP 200, JSON and `Cache-Control: no-store`. The root contains
-exactly `attempts` and `nextAfterSequence`. It has no group summary, event cursor,
+`attempts`, `nextAfterSequence`, `historyTruncated` and
+`firstRetainedSequence` after T04. It has no group summary, event cursor,
 total count, serial, node type, Runtime IR or filesystem path.
 
 | Attempt field | Wire representation |
@@ -171,7 +172,9 @@ Example first page for a known completed execution, requested with `limit=2`:
       "error": null
     }
   ],
-  "nextAfterSequence": 2
+  "nextAfterSequence": 2,
+  "historyTruncated": false,
+  "firstRetainedSequence": 1
 }
 ```
 
@@ -182,8 +185,22 @@ A known device with no attempts, or a boundary at/beyond its last sequence,
 returns 200:
 
 ```json
-{"attempts":[],"nextAfterSequence":null}
+{"attempts":[],"nextAfterSequence":null,"historyTruncated":false,"firstRetainedSequence":null}
 ```
+
+That empty example describes a device that has never started an attempt. A page
+beyond the latest sequence still returns its device's actual retained minimum;
+it does not replace that value with null. `historyTruncated` is true if the
+minimum is greater than 1, or a gap is visible from the requested boundary through
+the returned rows. A gap beyond the returned page is reported by a later page.
+For example, retained sequences 1, 2, 8, 9 give false for `afterSequence=0&limit=2`
+and true for `afterSequence=2`. Retained sequences starting at 9001 report true
+even when the page is empty. No lifetime count or full-history gap scan is added.
+
+Old details expire through [T04 maintenance](../../../workflow_automation_improvements/t04_completed_attempt_cleanup.md).
+The latest attempt and referenced evidence remain. A pruned numeric boundary
+returns the next retained rows with 200, rather than 404/410. Snapshot terminal
+results remain unchanged; SSE continues to use its own cursor-expiry contract.
 
 An unknown device ID returns 404, not an empty success. A RunGroup ID with no
 matching DeviceExecution is also a missing device; do not interpret ID types by
@@ -196,8 +213,9 @@ An earlier screenshot remains discoverable if a later node fails or is cancelled
 
 ## 4. Pagination, active execution and consistency
 
-D2 already implements one read transaction containing the owner-existence check
-and ordered query with `sequence > afterSequence` and at most `limit + 1` rows.
+D2/T04 use one read transaction containing the owner-existence check, indexed
+minimum-sequence lookup and ordered query with `sequence > afterSequence` and
+at most `limit + 1` rows. Compute visible gaps over the bounded returned rows.
 Return its detached `execution.AttemptPage` directly. The extra row decides
 whether another page exists; it is not returned. Use the existing index/order;
 do not add COUNT queries, one lookup per attempt, OFFSET paging, a response cache

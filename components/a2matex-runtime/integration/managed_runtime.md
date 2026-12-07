@@ -1087,7 +1087,8 @@ number of devices admitted to a run.
 
 ### Response, paging and live refresh
 
-HTTP 200 returns exactly `attempts` and `nextAfterSequence`. Each attempt has
+HTTP 200 returns `attempts`, `nextAfterSequence`, `historyTruncated` and
+`firstRetainedSequence`. Each attempt has
 id/deviceExecutionId, sequence/nodeId/attemptNumber, status, startedAt,
 finishedAt, output and error. Timestamps use UTC millisecond strings; null
 fields remain explicit. Status is RUNNING, SUCCEEDED, FAILED, TIMED_OUT,
@@ -1112,7 +1113,9 @@ For example, reading a completed run with `afterSequence=7&limit=1` can return:
       "error": null
     }
   ],
-  "nextAfterSequence": 8
+  "nextAfterSequence": 8,
+  "historyTruncated": false,
+  "firstRetainedSequence": 1
 }
 ```
 
@@ -1123,8 +1126,17 @@ otherwise it is null, including an exactly-full final page. A known device with
 no attempts or a boundary at/beyond its last attempt returns:
 
 ```json
-{"attempts":[],"nextAfterSequence":null}
+{"attempts":[],"nextAfterSequence":null,"historyTruncated":false,"firstRetainedSequence":null}
 ```
+
+The empty example is for a device that never began. A page beyond the latest
+sequence retains its actual global minimum. `firstRetainedSequence` is that
+device's minimum retained sequence, or null if it never started.
+`historyTruncated` is true when the minimum exceeds 1 or a gap is visible from
+the requested boundary through this page. Old details may expire while summaries
+remain. A pruned numeric boundary still returns the next retained rows with 200;
+it does not use SSE's cursor-expiry status. Show an expired-details indicator
+without treating it as an execution failure. Keep using the returned continuation.
 
 Every page is a committed read; separate pages may observe newer state. Null
 continuation means no additional rows at that read, not a completed workflow.
@@ -1217,6 +1229,17 @@ new session token; the same historical artifact ID remains valid if its stored
 row/file survive. Runtime Info's supportedNodes list advertises executable
 nodes, not API routes. Use a build that includes this artifact-download endpoint.
 
+Runtime owns a bounded screenshot cache: 256 MiB and 1,024 files shared across
+runs/devices, including stages and deferred removals. Oldest eligible images may
+expire while their successful attempt/output remains. Download desired images
+promptly and save needed copies outside Runtime storage through the existing
+native client flow. A currently open transfer stays pinned until it closes;
+keeping only an artifactId in a workflow variable does not pin a PNG. Handle
+expired/missing IDs as unavailable previews, not execution failures or an
+instruction to recapture. Restoring files manually does not restore expired
+metadata. Protected capacity exhaustion is the existing screenshot
+`PERSISTENCE_FAILED` outcome and introduces no new client request field.
+
 **ID discovery:** POST/GET run snapshots remain status-only. Read the selected
 device's [attempt history](#node-attempt-history-api), then take the
 SUCCEEDED Screenshot output.artifactId. Studio/Launcher need no SQLite lookup.
@@ -1242,7 +1265,7 @@ Last-Modified, or Content-Disposition. Do not expect 206 or 304.
 |---|---|
 | 400 `INVALID_REQUEST` | Malformed/uppercase/non-v4 ID, nonempty query, or body. Fix the request. |
 | 401 `UNAUTHORIZED` | Missing/invalid/duplicate Bearer credential. Apply the shared session/readiness policy; do not put a token in the URL. |
-| 404 `RESOURCE_NOT_FOUND` | Unknown ID, uncommitted artifact, missing stored PNG, or unknown method/route. Show image unavailable; do not recapture automatically. |
+| 404 `RESOURCE_NOT_FOUND` | Unknown/expired ID, uncommitted artifact, missing stored PNG, or unknown method/route. Show image unavailable; do not recapture automatically. |
 | 500 `PERSISTENCE_FAILED` | Storage/integrity failure; safe message `unable to read screenshot artifact`. Preserve workflow state and show a read error. |
 | 500 `INTERNAL_ERROR` | Unexpected internal failure. Show the safe error and retain the artifact ID for diagnosis/retry. |
 

@@ -1,0 +1,55 @@
+T03 working checkout on parent 40d2cd1: repeated observer case, five samples
+goos: linux
+goarch: amd64
+pkg: github.com/A2MaTex/a2matex-runtime/internal/execution/runner
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkRunnerBaseline/five_two_observers-12         	      12	 812778949 ns/op	      9838 begin-p95-us	         0.1960 controlled-dispatch-p95-us	       196.9 controlled-taps/s	   7134904 db-wal-B	      1802 db-wal-B/attempt	      9717 finish-p95-us	   1503288 live-heap-after-B	  18040120 live-heap-before-B	 -16536832 live-heap-delta-B	     24045 observer-deliveries	 257912832 process-write-B	      3960 retained-attempts	     10003 retained-events	       640.8 snapshot-read-p95-us	       476.9 sql-body-p95-us	      2392 transaction-p95-us	       406.0 visits/s	18270157 B/op	  378672 allocs/op
+--- BENCH: BenchmarkRunnerBaseline/five_two_observers-12
+    runner_bench_test.go:198: acyclic graph sha256=0b34417cf3417e2c894f300537624c6c351fb991b34d047e96223be021f8f2bd nodes=66 bytes=27910
+    runner_bench_test.go:284: Go=go1.27.4 GOMAXPROCS=12 SQLite=wal page_size=4096 synchronous=2; db+WAL is a final snapshot, not bytes written
+BenchmarkRunnerBaseline/five_two_observers-12         	      12	 807759198 ns/op	      9597 begin-p95-us	         0.2060 controlled-dispatch-p95-us	       198.1 controlled-taps/s	   7130784 db-wal-B	      1801 db-wal-B/attempt	      9549 finish-p95-us	   1691392 live-heap-after-B	  18526400 live-heap-before-B	 -16835008 live-heap-delta-B	     24048 observer-deliveries	 256851968 process-write-B	      3960 retained-attempts	     10003 retained-events	      1307 snapshot-read-p95-us	       473.6 sql-body-p95-us	      2357 transaction-p95-us	       408.5 visits/s	18264949 B/op	  378087 allocs/op
+--- BENCH: BenchmarkRunnerBaseline/five_two_observers-12
+    runner_bench_test.go:198: acyclic graph sha256=0b34417cf3417e2c894f300537624c6c351fb991b34d047e96223be021f8f2bd nodes=66 bytes=27910
+    runner_bench_test.go:284: Go=go1.27.4 GOMAXPROCS=12 SQLite=wal page_size=4096 synchronous=2; db+WAL is a final snapshot, not bytes written
+BenchmarkRunnerBaseline/five_two_observers-12         	      12	 812965996 ns/op	      9640 begin-p95-us	         0.2120 controlled-dispatch-p95-us	       196.8 controlled-taps/s	   7118496 db-wal-B	      1798 db-wal-B/attempt	      9672 finish-p95-us	   1694016 live-heap-after-B	  18515712 live-heap-before-B	 -16821696 live-heap-delta-B	     24043 observer-deliveries	 257208320 process-write-B	      3960 retained-attempts	     10000 retained-events	       898.3 snapshot-read-p95-us	       482.8 sql-body-p95-us	      2356 transaction-p95-us	       405.9 visits/s	18298307 B/op	  378950 allocs/op
+--- BENCH: BenchmarkRunnerBaseline/five_two_observers-12
+    runner_bench_test.go:198: acyclic graph sha256=0b34417cf3417e2c894f300537624c6c351fb991b34d047e96223be021f8f2bd nodes=66 bytes=27910
+    runner_bench_test.go:284: Go=go1.27.4 GOMAXPROCS=12 SQLite=wal page_size=4096 synchronous=2; db+WAL is a final snapshot, not bytes written
+BenchmarkRunnerBaseline/five_two_observers-12         	      12	 820185500 ns/op	      9905 begin-p95-us	         0.2350 controlled-dispatch-p95-us	       195.1 controlled-taps/s	   7130736 db-wal-B	      1801 db-wal-B/attempt	     10019 finish-p95-us	   1687840 live-heap-after-B	  22714344 live-heap-before-B	 -21026504 live-heap-delta-B	     24043 observer-deliveries	 257929216 process-write-B	      3960 retained-attempts	     10000 retained-events	      1256 snapshot-read-p95-us	       521.5 sql-body-p95-us	      2437 transaction-p95-us	       402.3 visits/s	18293717 B/op	  378169 allocs/op
+--- BENCH: BenchmarkRunnerBaseline/five_two_observers-12
+    runner_bench_test.go:198: acyclic graph sha256=0b34417cf3417e2c894f300537624c6c351fb991b34d047e96223be021f8f2bd nodes=66 bytes=27910
+    runner_bench_test.go:284: Go=go1.27.4 GOMAXPROCS=12 SQLite=wal page_size=4096 synchronous=2; db+WAL is a final snapshot, not bytes written
+BenchmarkRunnerBaseline/five_two_observers-12         	      12	 854793875 ns/op	     10007 begin-p95-us	         0.3010 controlled-dispatch-p95-us	       187.2 controlled-taps/s	   7134880 db-wal-B	      1802 db-wal-B/attempt	     10029 finish-p95-us	   1714672 live-heap-after-B	  22713672 live-heap-before-B	 -20999000 live-heap-delta-B	     24042 observer-deliveries	 257368064 process-write-B	      3960 retained-attempts	     10000 retained-events	       597.7 snapshot-read-p95-us	       478.9 sql-body-p95-us	      2404 transaction-p95-us	       386.1 visits/s	18311476 B/op	  378542 allocs/op
+--- BENCH: BenchmarkRunnerBaseline/five_two_observers-12
+    runner_bench_test.go:198: acyclic graph sha256=0b34417cf3417e2c894f300537624c6c351fb991b34d047e96223be021f8f2bd nodes=66 bytes=27910
+    runner_bench_test.go:284: Go=go1.27.4 GOMAXPROCS=12 SQLite=wal page_size=4096 synchronous=2; db+WAL is a final snapshot, not bytes written
+PASS
+ok  	github.com/A2MaTex/a2matex-runtime/internal/execution/runner	49.401s
+
+Unchanged parent 40d2cd1 exported to /tmp: same observer case, five samples
+goos: linux
+goarch: amd64
+pkg: github.com/A2MaTex/a2matex-runtime/internal/execution/runner
+cpu: 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+BenchmarkRunnerBaseline/five_two_observers-12         	      12	 826741258 ns/op	      9916 begin-p95-us	         0.1970 controlled-dispatch-p95-us	       193.5 controlled-taps/s	   7388904 db-wal-B	      1866 db-wal-B/attempt	     10025 finish-p95-us	   1512096 live-heap-after-B	  22215960 live-heap-before-B	 -20703864 live-heap-delta-B	     24048 observer-deliveries	 285249536 process-write-B	      3960 retained-attempts	     10003 retained-events	       309.0 snapshot-read-p95-us	       498.0 sql-body-p95-us	      2396 transaction-p95-us	       399.2 visits/s	18376795 B/op	  379621 allocs/op
+--- BENCH: BenchmarkRunnerBaseline/five_two_observers-12
+    runner_bench_test.go:198: acyclic graph sha256=0b34417cf3417e2c894f300537624c6c351fb991b34d047e96223be021f8f2bd nodes=66 bytes=27910
+    runner_bench_test.go:284: Go=go1.27.4 GOMAXPROCS=12 SQLite=wal page_size=4096 synchronous=2; db+WAL is a final snapshot, not bytes written
+BenchmarkRunnerBaseline/five_two_observers-12         	      12	 826008127 ns/op	      9929 begin-p95-us	         0.2130 controlled-dispatch-p95-us	       193.7 controlled-taps/s	   7397048 db-wal-B	      1868 db-wal-B/attempt	      9827 finish-p95-us	   1675376 live-heap-after-B	  14307256 live-heap-before-B	 -12631880 live-heap-delta-B	     24048 observer-deliveries	 285495296 process-write-B	      3960 retained-attempts	     10000 retained-events	      1331 snapshot-read-p95-us	       501.3 sql-body-p95-us	      2404 transaction-p95-us	       399.5 visits/s	18415613 B/op	  379949 allocs/op
+--- BENCH: BenchmarkRunnerBaseline/five_two_observers-12
+    runner_bench_test.go:198: acyclic graph sha256=0b34417cf3417e2c894f300537624c6c351fb991b34d047e96223be021f8f2bd nodes=66 bytes=27910
+    runner_bench_test.go:284: Go=go1.27.4 GOMAXPROCS=12 SQLite=wal page_size=4096 synchronous=2; db+WAL is a final snapshot, not bytes written
+BenchmarkRunnerBaseline/five_two_observers-12         	      12	 829510952 ns/op	     10012 begin-p95-us	         0.2140 controlled-dispatch-p95-us	       192.9 controlled-taps/s	   7397072 db-wal-B	      1868 db-wal-B/attempt	      9884 finish-p95-us	   1702136 live-heap-after-B	  14311256 live-heap-before-B	 -12609120 live-heap-delta-B	     24040 observer-deliveries	 285675520 process-write-B	      3960 retained-attempts	     10000 retained-events	      1213 snapshot-read-p95-us	       513.8 sql-body-p95-us	      2423 transaction-p95-us	       397.8 visits/s	18452984 B/op	  380372 allocs/op
+--- BENCH: BenchmarkRunnerBaseline/five_two_observers-12
+    runner_bench_test.go:198: acyclic graph sha256=0b34417cf3417e2c894f300537624c6c351fb991b34d047e96223be021f8f2bd nodes=66 bytes=27910
+    runner_bench_test.go:284: Go=go1.27.4 GOMAXPROCS=12 SQLite=wal page_size=4096 synchronous=2; db+WAL is a final snapshot, not bytes written
+BenchmarkRunnerBaseline/five_two_observers-12         	      12	 833148119 ns/op	      9956 begin-p95-us	         0.1910 controlled-dispatch-p95-us	       192.0 controlled-taps/s	   7388880 db-wal-B	      1866 db-wal-B/attempt	      9862 finish-p95-us	   1695520 live-heap-after-B	  18526760 live-heap-before-B	 -16831240 live-heap-delta-B	     24048 observer-deliveries	 285884416 process-write-B	      3960 retained-attempts	     10000 retained-events	       770.1 snapshot-read-p95-us	       511.4 sql-body-p95-us	      2391 transaction-p95-us	       396.1 visits/s	18424232 B/op	  380500 allocs/op
+--- BENCH: BenchmarkRunnerBaseline/five_two_observers-12
+    runner_bench_test.go:198: acyclic graph sha256=0b34417cf3417e2c894f300537624c6c351fb991b34d047e96223be021f8f2bd nodes=66 bytes=27910
+    runner_bench_test.go:284: Go=go1.27.4 GOMAXPROCS=12 SQLite=wal page_size=4096 synchronous=2; db+WAL is a final snapshot, not bytes written
+BenchmarkRunnerBaseline/five_two_observers-12         	      12	 928375743 ns/op	     15990 begin-p95-us	         0.2030 controlled-dispatch-p95-us	       172.3 controlled-taps/s	   7401120 db-wal-B	      1869 db-wal-B/attempt	     15610 finish-p95-us	   1733840 live-heap-after-B	  18525640 live-heap-before-B	 -16791800 live-heap-delta-B	     24045 observer-deliveries	 283987968 process-write-B	      3960 retained-attempts	     10000 retained-events	      1488 snapshot-read-p95-us	       515.7 sql-body-p95-us	      2580 transaction-p95-us	       355.5 visits/s	18377318 B/op	  379429 allocs/op
+--- BENCH: BenchmarkRunnerBaseline/five_two_observers-12
+    runner_bench_test.go:198: acyclic graph sha256=0b34417cf3417e2c894f300537624c6c351fb991b34d047e96223be021f8f2bd nodes=66 bytes=27910
+    runner_bench_test.go:284: Go=go1.27.4 GOMAXPROCS=12 SQLite=wal page_size=4096 synchronous=2; db+WAL is a final snapshot, not bytes written
+PASS
+ok  	github.com/A2MaTex/a2matex-runtime/internal/execution/runner	51.014s

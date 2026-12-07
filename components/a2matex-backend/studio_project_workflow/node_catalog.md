@@ -74,6 +74,12 @@ Each definition declares:
 - optional targeting-mode binding schemas in `editorHints.targeting`;
 - capability codes.
 
+Input field names use lowercase-first letters/digits/underscores, including
+`selector_id`, through the shared input-object schema. Config and output field
+names retain their existing camel-case contract. Ordinary inputs and targeting
+binding schemas use the same input naming rules; workflow-validation projections
+must preserve them as well.
+
 Required fields must exist in `properties`; duplicate ports and capabilities are
 invalid. Port labels, port kinds, icons, documentation, field ordering, and
 target-mode labels belong to Studio. `ERROR_BRANCH` is derived from the presence
@@ -88,13 +94,51 @@ to cover the returned catalog content.
 
 ## 5. Initial catalog
 
-| Category | Node types                                                                                                                                                         |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Flow     | `flow.start`, `flow.end`, `flow.delay`, `flow.wait_variable`, `flow.switch`, `flow.set_variable`                                                                   |
-| Utility  | `utility.log`                                                                                                                                                      |
-| Android  | `android.launch_app`, `android.tap`, `android.swipe`, `android.input_text`, `android.press_back`, `android.press_home`, `android.screenshot`, `android.long_press` |
+The additive [Android Key Event feature](android_key_event.md) is implemented in
+the Backend source with a catalog-driven key enum. `android.press_back` and
+`android.press_home` remain unchanged. Database publication and Studio/Runtime
+integration are still pending; see the feature spec for verification and handoff.
 
-The Backend source catalog contains 15 definitions.
+| Category | Node types                                                                                                                                                                                                                            |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Flow     | `flow.start`, `flow.end`, `flow.delay`, `flow.wait_variable`, `flow.switch`, `flow.set_variable`                                                                                                                                      |
+| Utility  | `utility.log`                                                                                                                                                                                                                         |
+| Android  | `android.launch_app`, `android.tap`, `android.swipe`, `android.input_text`, `android.key_event`, `android.press_back`, `android.press_home`, `android.screenshot`, `android.long_press`, `android.read_text`, `android.check_element` |
+
+The Backend source catalog contains 18 definitions, including `android.read_text`
+and `android.check_element`. This source count does not claim the additions have
+already been published to a database or delivered with matching Runtime handlers.
+
+### Read Text and Check Element
+
+The [query-node contract](../../../workflow_automation_improvements/t16_backend_element_query_definitions.md)
+is implemented in Backend source and verified by the existing catalog,
+validation/compiler and frozen-submission test paths. Both nodes require Runtime
+0.3.0, have empty config, use ordinary input bindings, expose `success`/`error`
+ports and reuse `android.device.control`. No target mode is needed.
+
+| Node                    | Inputs                                                                              | Output                        | Default attempt timeout |
+| ----------------------- | ----------------------------------------------------------------------------------- | ----------------------------- | ----------------------- |
+| `android.read_text`     | Required full resource-ID string `selector_id`                                      | `text` string; empty is valid | 30000 ms                |
+| `android.check_element` | Required `selector_id`, optional integer `waitMs` in 0..300000, effective default 0 | `exists` boolean              | 330000 ms               |
+
+Both inputs support the existing five binding kinds. Omitted wait remains
+omitted in compiled IR; explicit zero remains an explicit binding. Existing
+generic compilation uses definition timeout defaults, preserves explicit
+overrides and derives the referenced minimum version. No additional compiler
+default-injection behavior is introduced.
+
+At execution, Read Text requires exactly one visible match and does not parse
+numbers or fall back to content descriptions. Check Element checks once at zero
+wait, or starts immediately and waits two seconds after each unsuccessful probe
+when waiting is enabled. Valid search-window absence returns false; failed
+capture/XML/transport or overall attempt timeout is an error. False still uses
+the success port; use Switch for found/not-found routing. These execution rules
+belong to the matching Runtime handlers, which are not delivered by Backend code.
+
+Do not seed the additions into a live catalog until both Runtime handlers and
+their matching catalog snapshots/support declarations are verified in the
+distributable build. Existing 0.3.0 builds may not have those handlers yet.
 
 Special Flow contracts:
 
@@ -199,13 +243,13 @@ and `GLOBAL_VARIABLE` using the same field contracts as Set Variable.
 
 Static type rules are:
 
-| Operators                                              | Required resolved type                           |
-| ------------------------------------------------------ | ------------------------------------------------ |
-| `EQ`, `NE`                                             | matching string, number, or boolean values                |
+| Operators                                              | Required resolved type                                       |
+| ------------------------------------------------------ | ------------------------------------------------------------ |
+| `EQ`, `NE`                                             | matching string, number, or boolean values                   |
 | `LT`, `LTE`, `GT`, `GTE`                               | number on both sides; Runtime compares floating-point values |
-| `CONTAINS`, `NOT_CONTAINS`, `STARTS_WITH`, `ENDS_WITH` | string on both sides                             |
-| `IS_EMPTY`, `IS_NOT_EMPTY`                             | string left value                                |
-| `IS_TRUE`, `IS_FALSE`                                  | boolean left value                               |
+| `CONTAINS`, `NOT_CONTAINS`, `STARTS_WITH`, `ENDS_WITH` | string on both sides                                         |
+| `IS_EMPTY`, `IS_NOT_EMPTY`                             | string left value                                            |
+| `IS_TRUE`, `IS_FALSE`                                  | boolean left value                                           |
 
 Unknown variable types are checked when Runtime resolves them. Every rule and `default` requires one
 outgoing edge. `error` requires one edge only when the node selects `ERROR_BRANCH`. Switch has no
@@ -226,7 +270,7 @@ the explicit authoring modes below. Executable support belongs to Stage 2.
 | `android.tap`              | `x`, `y` (existing)                           | `xPercent`, `yPercent`                                         | `selector_id`              | None                                                                             |
 | `android.swipe`            | `startX`, `startY`, `endX`, `endY` (existing) | `startXPercent`, `startYPercent`, `endXPercent`, `endYPercent` | Unsupported                | Existing gesture `durationMs` in both modes                                      |
 | `android.long_press` (new) | `x`, `y`                                      | `xPercent`, `yPercent`                                         | `selector_id`              | Required positive safe integer hold `durationMs`. Stage 2 plans a 60,000 ms cap. |
-| `android.screenshot` | `startX`, `startY`, `endX`, `endY` | `startXPercent`, `startYPercent`, `endXPercent`, `endYPercent` | Unsupported | `FULL_SCREEN` accepts zero bindings |
+| `android.screenshot`       | `startX`, `startY`, `endX`, `endY`            | `startXPercent`, `startYPercent`, `endXPercent`, `endYPercent` | Unsupported                | `FULL_SCREEN` accepts zero bindings                                              |
 
 - Gesture percentages are integers from 0 to 100, measured from the top-left of the
   current device screen in its current orientation. Resolve each axis against

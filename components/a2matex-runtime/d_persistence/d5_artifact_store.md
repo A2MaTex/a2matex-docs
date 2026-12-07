@@ -28,6 +28,9 @@ Windows cross-compilation passes; native Windows and remaining live-device
 acceptance are unverified. G20 now implements authenticated HTTP retrieval;
 real HTTP and built-agent checks verify exact bytes, missing files, integrity
 errors, cancellation, and historical downloads without ADB.
+T05 adds bounded file retention, live download pins, checkpoint stage settlement
+and paged startup accounting. Its current acceptance evidence is recorded in the
+[T05 implementation spec](../../../workflow_automation_improvements/t05_artifact_retention.md).
 See [G19 execution](../g_workflow_engine/g19_screenshot_execution.md),
 [D1 storage](d1_sqlite_schema.md), and [D4 checkpoints](d4_atomic_checkpoint.md).
 
@@ -126,8 +129,8 @@ matching artifact row, is insufficient evidence of success.
 
 | Outcome | File handling and observable result |
 |---|---|
-| Commit confirmed, including matching read-back | Keep the file. G may expose the ID and A7 may open it. Use D4's existing recovered-commit notification. |
-| Confirmed rollback, cancellation before publication, or stale finish | Publish no new reference. D5 discards the stage after D4 establishes that the staged ID has no committed row. If absence cannot be confirmed, defer cleanup to startup. |
+| Commit confirmed, including matching read-back | Settle stage protection; G may expose the ID and A7 may open it. The file is eligible for later T05 retention. Use D4's existing recovered-commit notification. |
+| Confirmed rollback, cancellation before publication, or stale finish | Publish no new reference. D5 discards the stage after D4 establishes that the staged ID has no committed row. Failed unlink remains charged for bounded maintenance/recovery; uncertain ownership is preserved. |
 | Duplicate of a finalized attempt | Keep the original result. Preserve a stage that matches its committed artifact. If the duplicate supplied another staged ID, remove only that file after confirming its ID has no committed row. |
 | Commit uncertain and read-back cannot confirm it | Keep the staged file and follow D4's existing fatal checkpoint behavior. G publishes no successful result. Reconcile on the next startup. |
 
@@ -151,6 +154,13 @@ handle's attributes and byte length, then stream from that same handle.
 The platform open must prevent following a symlink or reparse-point target
 during lookup. Do not reopen a checked path.
 
+Register a live read pin while publication/expiration is excluded, before
+returning the internal `io.ReadCloser`. Its idempotent Close closes the OS handle
+and releases the pin. Expiration skips active downloads; it does not rely on
+Linux's ability to unlink an open file. The gate is not held during streaming.
+Confirmed missing content expires metadata without rewriting the old attempt;
+restoring bytes externally does not resurrect an expired ID.
+
 Return `Content-Type: image/png`, the recorded content length, and
 `Cache-Control: no-store`. Close the handle on completion or cancellation.
 Per-download rehashing is deferred. See the
@@ -162,21 +172,38 @@ With the D1 lock held, run reconciliation after migrations and D6 execution
 recovery, before HTTP readiness. Use the same verified root as staging and
 retrieval. No screenshot writer runs during this scan.
 
-- Read the committed artifact IDs from SQLite as a set before any deletion.
-  If the read fails, stop reconciliation and fail startup through B3. An
-  incomplete read cannot establish that a file is orphaned.
+- Read metadata in bounded internal pages/lookups of at most 16 identities,
+  covering both Development and Product ownership. Never materialize a legacy
+  lifetime ID set or use the Development-only public lookup for recovery.
+  A failed read cannot establish that a file is orphaned and fails startup.
 - Scan only the dedicated directory. Recognize canonical D5 temp and final
   names and remove only regular non-link entries. Remove stale temp files
-  and final files whose IDs are absent from the committed set. Preserve
-  referenced files, unknown entries, and unsafe entries.
-- Log a bounded diagnostic for skipped unsafe entries or failed deletions.
-  A failed deletion allows readiness and is retried at the next startup.
+  and final files whose IDs have no committed metadata. Preserve unknown/unsafe
+  entries; trim eligible committed files only through the retention policy.
+- Reopen directory iteration after removals. Reconcile missing files and trim
+  inherited over-budget inventory before readiness, with bounded memory.
+- Log bounded safe diagnostics. Count deferred removals until actual absence;
+  classified transient failures use bounded retry. If safe bounded accounting
+  cannot be established, fail startup instead of announcing readiness.
 - Preserve attempt history when a committed file is missing. Retrieval returns
   not found. Recovery does not recreate a screenshot or rerun the attempt.
 
-The MVP keeps committed artifacts alongside their run records and handles
-disk-full failures when staging. Proactive capacity checks, automatic
-retention, listing, upload, export, and remote sync are deferred.
+T05 enforces 256 MiB and 1,024 owned files globally. Exact PNG reservations,
+staged files, live downloads and deferred-removal files share those budgets;
+there is no extra allowance per device. Admission may reclaim oldest eligible
+metadata ordered by `(created_at,id)`, commit its expiration, then unlink outside
+SQLite transactions in batches of at most 16. Actual absence releases capacity.
+Protected work can cause the existing `PERSISTENCE_FAILED` screenshot outcome;
+there is no queued image or silent recapture. Ordinary disk errors keep existing
+node/API failure behavior; fatal accounting uncertainty is supervised.
+
+The existing T04 owner runs deferred cleanup between event and attempt pruning.
+Metadata expiration wakes attempt cleanup without producing synthetic events.
+Flow/Global values and retained output IDs do not permanently pin files. Expired
+IDs return the existing 404; run/device summaries remain unchanged. External
+exported copies are outside Runtime ownership. Listing, upload, export and remote
+sync remain deferred. See [T05](../../../workflow_automation_improvements/t05_artifact_retention.md)
+for state transitions, failure classification and native-host acceptance.
 
 ## 7. Implementation and acceptance
 

@@ -6,7 +6,7 @@
 ## Overview
 
 C3 determines whether a C2-decoded Editor Graph has a bounded, unambiguous,
-connected, acyclic control-flow structure. It checks graph-wide relationships
+connected control-flow structure with controlled cycles. It checks graph-wide relationships
 that cannot be decided while decoding one field: unique identities, the single
 Start and matching entry, edge endpoints, terminal End behavior, reachability,
 and cycles.
@@ -24,7 +24,7 @@ flowchart TD
     I --> S[Check Start and entry]
     S --> E[Check endpoints and End edges]
     E --> R[Walk from the single Start]
-    R --> C[Detect cycles in all components]
+    R --> C[Reject cycles without a Switch and all self-edges]
     C --> D[C1 topology diagnostics]
     D -->|Even when invalid| C4[C4 node-contract validation]
 ```
@@ -47,7 +47,8 @@ C3 owns:
 - the rule that `flow.end` has no outgoing edge;
 - reachability from the single Start;
 - the requirement for at least one reachable `flow.end`;
-- rejection of every directed cycle in the MVP graph language;
+- rejection of direct self-edges and cycles that bypass Switch control;
+- rejection of incoming Start edges;
 - bounded `O(V + E)` indexes and traversals; and
 - the decision whether C4 may continue after topology validation.
 
@@ -193,14 +194,18 @@ behavior.
 
 ### Pass 6 — Directed-cycle detection
 
-The MVP rejects every directed cycle, including:
+T07 replaces blanket cycle rejection with the controlled-loop contract:
 
-- a self-loop;
-- a cycle reachable from Start; and
-- a cycle in an unreachable component.
+- reject every direct self-edge, including Switch-to-itself;
+- reject incoming Start edges separately;
+- remove Switch nodes and incident edges from the diagnostic traversal: every
+  remaining cycle is uncontrolled and invalid, including unreachable components;
+- run a full-graph traversal to report `HasCycle` for the compiler and IR validator.
+  Any cyclic graph requires Runtime 0.2.0; an acyclic Switch does not.
 
-C3 runs a three-color depth-first search across every first-occurrence node ID,
-not only the reachable set:
+C3 runs iterative three-color depth-first search in authored node/edge order,
+not only the reachable set. The filtered pass skips self-edges already diagnosed
+by the explicit edge pass, so each self-edge is reported once:
 
 - unseen: the node has not been entered;
 - visiting: the node is on the current DFS path; and
@@ -339,13 +344,16 @@ C3 is complete when:
 7. Focused tests cover rule combinations, boundaries, and the applicable A8
    cycle fixture.
 
-The Go implementation and focused C3 verification are complete.
+The Go implementation and focused C3 verification are complete. T07 parity tests
+also cover the eight Backend controlled-loop fixtures. See the
+[T07 specification](../../../workflow_automation_improvements/t07_runtime_loop_validation.md)
+for version gates and the T08 execution boundary.
 
 ## 10. Deferred work
 
 C3 does not validate node types, ports, static config, bindings, error-policy
-semantics beyond the decoded enum, conditions, controlled loops, parallel/join
+semantics beyond the decoded enum, conditions, parallel/join
 behavior, retries, Runtime IR transitions, or whether every branch eventually
-terminates. C4 and later approved phases own those behaviors. The MVP continues
-to reject every directed cycle until a future graph language defines explicit
-bounded loop semantics.
+terminates. C4 and later approved phases own those behaviors. Controlled-loop
+validation is implemented; repeated execution is implemented separately by T08
+in the normal 0.2.0 build. Older 0.1.1 builds reject loop admission before dispatch.

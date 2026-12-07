@@ -289,10 +289,22 @@ compile, repair, or normalize publisher workflow semantics in the request transa
 After commit, the Submission pipeline runs the reusable cloud Workflow Validation service against
 the frozen `editorGraph`, invokes the shared Backend compiler with the frozen Input Schema and Node
 Definitions, strictly validates the result, and conditionally writes `runtimeIr` plus `contentHash`
-only while both are null. A retry that finds finalized values compares them with the deterministic
+only while both are null. T06 allows controlled Switch cycles and derives a core
+minimumRuntimeVersion of at least `0.2.0` for cyclic IR through this same frozen
+compile path. It does not re-read a live draft/catalog or unroll the body. A retry
+that finds finalized values compares them with the deterministic
 result and never overwrites them; a mismatch is a technical invariant error. A deterministic
 validation or compilation failure leaves them null and is stored in the Admin-only scan result.
 Product Release remains gated on an approved, passed Submission with a finalized revision.
+
+[T12](../../../workflow_automation_improvements/t12_backend_post_delay.md) also
+preserves positive node-level `postDelayMs` through this shared frozen compiler,
+requiring Runtime `0.3.0` or a higher referenced definition minimum. Absent/zero
+values are omitted from IR. Existing finalization includes source and compiled
+policy in the hash without another field/table/hash version, and never rewrites
+finalized revisions. Source with absent versus explicit zero can have different
+revision hashes even when its compiled IR is identical. No encryption, package
+layout or authorization contract changes are needed; Runtime waiting remains T13.
 
 ## 9. Authorization and reads
 

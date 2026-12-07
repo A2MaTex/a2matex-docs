@@ -149,15 +149,49 @@ Every node, including flow and utility nodes, uses the same attempt envelope.
 | `deviceExecutionId` | UUID | Owning DeviceExecution |
 | `sequence` | Positive integer | Monotonically increases within the DeviceExecution |
 | `nodeId` | String | Runtime IR node ID |
-| `attemptNumber` | Integer | Starts at 1 and cannot exceed the node's approved `maxAttempts` |
+| `attemptNumber` | Integer | Starts at 1 for each visit and cannot exceed the node's approved `maxAttempts` |
 | `status` | NodeAttemptStatus | Attempt lifecycle state |
 | `startedAt` | Timestamp | Set before handler invocation |
 | `finishedAt` | Timestamp or null | Required only for a terminal state |
 | `output` | Object or null | Validated node output, present only on `SUCCEEDED` |
 | `error` | A6 error or null | Present for a failed, timed-out, or interrupted attempt when applicable; absent for cancellation |
 
-The pair `(deviceExecutionId, sequence)` is unique. The pair
-`(deviceExecutionId, nodeId, attemptNumber)` is also unique.
+`nodeId` and non-null `nextNodeId` use the canonical workflow identifier contract:
+non-empty trimmed text of at most 100 UTF-16 code units, including interior spaces
+and Unicode. Admission normalizes external IDs; checkpoint, event, routing and
+variable-state services preserve them exactly and share the same check. These
+are not Runtime-generated UUIDs or filenames. SQLite stores them as existing TEXT
+columns; no migration or historical record rewrite is required.
+
+The pair `(deviceExecutionId, sequence)` is unique, as is the attempt UUID.
+The same `(deviceExecutionId, nodeId, attemptNumber)` may recur on a later visit:
+it receives a new UUID and a higher sequence. At most one attempt per device is
+`RUNNING`. T03 prepares this storage support; cycle admission and runner revisits
+remain owned by T06–T08.
+
+The internal begin request carries `ExpectedSequence`, the worker's last confirmed
+sequence (0 before its first attempt). Begin commits only if it matches the
+current device sequence, then allocates the next sequence. This evidence survives
+Pause/Resume in RAM and prevents an old request from starting again when the
+checkpoint returns to the same node, even after older attempts are pruned.
+It is not a public HTTP field or a new database column.
+
+T04 maintenance deletes finalized attempt details only after their retained
+execution events and artifact metadata no longer reference them, and only when a
+higher sequence exists for the same device. The latest attempt remains even on a
+terminal device; `MAX(sequence)` and checkpoint read-back evidence cannot reset.
+Run/device summaries, request replay identities and Product provenance/receipts
+are retained. This is event-rooted detail retention, not an age purge or a new
+attempt quota. T05 separately owns screenshot expiration.
+
+Development history pages additionally return `historyTruncated` (boolean) and
+`firstRetainedSequence` (integer or null). The latter is the global retained
+minimum for that device. Truncation is true when that minimum exceeds 1 or the
+requested page exposes a sequence gap; it is not a permanent audit flag. A
+pruned `afterSequence` remains a valid numeric lower bound and returns the next
+retained rows with HTTP 200. SSE cursor expiration remains independent. See
+[T04](../../../workflow_automation_improvements/t04_completed_attempt_cleanup.md)
+for batching, protected evidence and the exact page examples.
 
 `NodeAttemptStatus` is exactly:
 
@@ -330,7 +364,19 @@ Phase J still owns Production authorization/decryption. G16 does not authorize
 persistence of decrypted workflows, keys, or credentials. There is no separate
 plaintext-variable persistence policy to implement for either mode.
 
+### 9.4 Post-delay continuation
+
+T13's device-owned continuation may retain one monotonic `PostDelayDue` timestamp
+after confirmed success/output publication. During settling, the previous attempt
+is already SUCCEEDED and `nextNodeId` names a successor that has not begun.
+No attempt/state/event or SQLite deadline row represents the idle wait. Existing
+Pause/Resume/Cancel checkpoints remain authoritative. The deadline survives live
+Pause and Product epoch parking; paused time counts, and no completed action or
+variable effect is reapplied on continuation. Owner cleanup joins and clears it.
+Crash/restart still interrupts unfinished runs and does not restore that timer.
+
 ## 10. Excluded responsibilities
+
 
 A5 does not define:
 

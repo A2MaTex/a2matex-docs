@@ -263,6 +263,7 @@ event cursor; React must not discard them by comparing only SSE cursors.
 | DEVICE_EXECUTION_STATE_CHANGED | Matching member status/next position/error; no running highlight from nextNodeId alone.                  |
 | NODE_ATTEMPT_STATE_CHANGED     | Latest live fact per device, keyed by attempt ID; RUNNING highlights, terminal clears that same attempt. |
 | NODE_RETRY_SCHEDULED           | Planned retry for completed attempt; never a client dispatch or invented running attempt.                |
+| PUBLISHER_MESSAGE — Studio consumer and Runtime emission implemented | Append static text to the bounded group window; no attempt/status mutation. See section 3.5. |
 
 Filter selected run/member by IDs, not node ID or serial. Keep partial live
 facts separate from saved history DTOs: events lack sequence and full attempt
@@ -319,6 +320,96 @@ Retry failed connections with one cancellable 1/2/4/8/15-second capped schedule,
 including repeated expiry repair. Reset after a valid event/heartbeat rather
 than 200 headers alone. Keep connection health distinct from run state.
 
+### 3.5 Run messages — Studio consumer and Runtime delivery implemented
+
+**Availability:** Backend validation/compilation and Studio authoring/controlled
+consumption and Runtime local compilation/emission/Development SSE are implemented.
+Controlled Linux API/SSE acceptance passes; deploy the matching rebuilt Runtime before
+manual desktop acceptance. Version 0.3.0 alone does not prove support: earlier
+binaries with that version lack this policy. No additional endpoint or event subscription is introduced.
+
+Use the [combined automation example](../../../../a2matex-runtime/examples/t23/README.md)
+for Tap, post-delay, queries, Flow bindings and loop observations. A Tap success
+message precedes its post-delay; it does not mean the successor or UI transition
+finished. Existing technical steps remain visible with messages disabled.
+The installed Studio message display has been user-observed; complete native-host
+and sustained acceptance remain separately recorded.
+
+Publishers configure optional static `messages.success` / `messages.failure`
+directly on a workflow node, not in its editor/config/bindings. Each accepts up
+to 1024 decoded UTF-8 bytes, well-formed Unicode with no NUL. Empty disables it;
+nonempty text is preserved literally without interpolation or HTML rendering.
+Studio must preserve the common field through its strict document schema,
+configuration command and shared Cloud/Runtime Editor Graph serializer.
+
+To configure a message in Studio:
+
+1. Select a workflow node and open **Behavior and execution → Run messages**.
+2. Hover, focus or click the circled **i** beside a setting for guidance.
+   Escape dismisses the tooltip; errors and byte counters remain visible.
+   Enter optional success and/or failure text. Empty text disables that outcome.
+   The counter reports UTF-8 bytes; oversized or invalid text blocks Save.
+3. Choose **Save** to commit the configuration, or **Discard** to restore saved text.
+4. With the rebuilt Runtime, run the workflow and inspect
+   **Publisher messages** in the Run panel for the selected device.
+
+Guidance for node fields and dropdown options is available through the same
+circled **i**, including targeting modes, value sources, variable scopes, key
+events and Switch conditions. The device picker uses the same help control.
+
+The adjacent **Timeout & retries** section is optional. Leave fields blank to use
+defaults. Timeout is the maximum time for each attempt (1000 ms = 1 second).
+Max attempts includes the first attempt, so 1 disables retries; only eligible
+failures are retried. Retry delay is the time between eligible attempts, in
+milliseconds. These settings do not replace **Delay after success**, which waits
+before the next step.
+
+Keep configured text when an older Runtime rejects the workflow; show the existing
+compatibility/validation error rather than silently stripping the policy.
+
+The existing authenticated Development stream gains one strict event:
+
+```json
+{
+  "cursor": "1205",
+  "type": "PUBLISHER_MESSAGE",
+  "occurredAt": "2026-12-06T10:00:00.000Z",
+  "runGroupId": "11111111-1111-4111-8111-111111111111",
+  "deviceExecutionId": "22222222-2222-4222-8222-222222222222",
+  "payload": { "outcome": "SUCCESS", "message": "Submit button tapped" }
+}
+```
+
+Outcome is SUCCESS or FAILURE; text is nonempty and uses the same limits. No
+node/attempt identifiers or raw errors/outputs are present. Extend the closed
+native parser/type union explicitly. The original four technical event kinds
+remain available, and messages must not change status, highlight a node or trigger
+attempt-history polling. Product rows remain hidden from this stream.
+
+Retain at most 100 recent messages across devices in the observed group's existing
+native view; filter for the selected device in the Run panel. Carry the whole
+bounded window through existing publication/ACK coalescing, not a last-message-only
+field. Deduplicate by processed cursor, preserve identical text at distinct
+cursors, and show a recent-history notice after eviction or replay expiry.
+Snapshots have no message history: a refreshed snapshot watermark must not skip
+unprocessed text events. For a fresh Test Run, pass its captured admission cursor
+as optional afterCursor through the existing typed observeRun call; validate its
+range and same-run/session provenance. HTTP 201 now returns a snapshot captured
+inside admission, before dispatch, so its cursor cannot skip fast node messages.
+HTTP 200 replay and later GET snapshots remain current-state reads. Bootstrap displays the current snapshot
+but starts replay after admission, so fast startup messages are not skipped.
+Without an admission cursor, opening retained history observes only later events;
+after cursor expiry, repair state and mark the message gap. No new Runtime API
+or persistent cursor store is needed. Do not fabricate older messages when opening a finished
+run or rebuild an archive from the saved workflow policy.
+
+Render literal text/time/outcome alongside technical status. Failure text can
+belong to a handled error while the run continues; successful command text is
+not proof of a business result. Actual installed-Studio/native-Windows and
+real-device acceptance remain separate from controlled Runtime tests. See the
+[publisher-message Studio specification](../../../workflow_automation_improvements/t21_studio_publisher_messages.md)
+for form behavior, exact bounds, implementation mapping and acceptance cases.
+
 <a id="4-i6-attempt-history-and-screenshot-inspection"></a>
 
 ## 4. Attempt history and screenshot inspection
@@ -344,14 +435,30 @@ Authorization: Bearer <current native session token>
 Accept: application/json
 ```
 
-200 contains exactly attempts and nextAfterSequence. Each saved row has id,
+200 contains attempts, nextAfterSequence, historyTruncated and
+firstRetainedSequence. Each saved row has id,
 deviceExecutionId, sequence, nodeId, attemptNumber, status, startedAt,
 finishedAt, output and error. Reuse the existing DTO/schema; validate member,
 strictly increasing sequence, continuation progress and exact client numeric
 representation. Limit is 1–100; zero is valid only for afterSequence. No body,
 offset, node filter or SSE cursor.
 
+Extend the native bridge DTO and renderer response schema with these two history
+fields: a boolean and a positive sequence integer or null. Preserve them through
+IPC; an older schema that silently strips unknown fields would lose the expiry
+indicator. Render the server's flag rather than recomputing a lifetime-complete
+history claim from only the current page. This guide is the Studio implementation
+handoff; the Runtime change does not modify Studio source.
+
 Example completed Screenshot row, using synthetic IDs:
+
+The output ID is a retained reference, not a permanent-file promise. Runtime
+uses a 256 MiB/1,024-file screenshot cache and may expire old eligible PNGs while
+preserving attempt outcomes. Show an unavailable preview for an expired/missing
+ID (404), keep the run result, and do not recapture automatically. Close preview
+requests/transfers on disposal so their read pins are released. Download and save
+needed external copies promptly through the existing binary bridge; no new
+retention request fields or cleanup endpoint are needed.
 
 ```json
 {
@@ -369,9 +476,18 @@ Example completed Screenshot row, using synthetic IDs:
       "error": null
     }
   ],
-  "nextAfterSequence": null
+  "nextAfterSequence": null,
+  "historyTruncated": false,
+  "firstRetainedSequence": 1
 }
 ```
+
+Old details may expire. Preserve the response's global firstRetainedSequence and
+show an expired-details indicator when historyTruncated is true; it does not
+mean execution failed. A pruned afterSequence remains valid and returns the next
+retained rows with 200. Do not confuse it with SSE cursor expiry or infer that
+every historical range is contiguous. Null minimum means the device never began;
+an empty page beyond the latest attempt still carries the actual minimum.
 
 Keep one page of up to 100 rows, selected attempt ID and one preview. First
 page uses zero; Next uses the non-null returned boundary exactly, without

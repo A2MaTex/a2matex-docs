@@ -37,6 +37,7 @@ The MVP command set is closed. Exactly these variants are supported:
 | `SWIPE` | `startX`, `startY`, `endX`, `endY`, `durationMs` | `android.swipe` |
 | `LONG_PRESS` | `x`, `y`, `durationMs` | `android.long_press` |
 | `INPUT_TEXT` | `text` | `android.input_text` |
+| `KEY_EVENT` | `keyCode` | `android.key_event` |
 | `PRESS_BACK` | None | `android.press_back` |
 | `PRESS_HOME` | None | `android.press_home` |
 | `SCREENSHOT` | None | `android.screenshot` |
@@ -55,6 +56,13 @@ input validation. A4 preserves the approved Backend Node Catalog constraints:
 | Coordinates | Integers from 0 through 100,000 |
 | Swipe and Long Press `durationMs` | Integer from 1 through 60,000 |
 | `text` | String accepted by the `android.input_text` node contract, with a maximum length of 10,000 |
+| `keyCode` | Exact string: `KEYCODE_ENTER`, `KEYCODE_SEARCH`, `KEYCODE_TAB`, `KEYCODE_BACK`, or `KEYCODE_HOME`; no aliases, numbers, flags or repeats |
+
+`KEY_EVENT` is supported from Runtime 0.1.1 and sends one key through the current
+ADB dispatcher. The existing fieldless `PRESS_BACK` and `PRESS_HOME` variants
+remain supported. The [Key Event implementation contract](../f_device_commands/key_event_node.md)
+defines the enum, handler guards and verification limits. Dispatch success does
+not establish that an app submitted a form; no IME editor action is implied.
 
 The command contract does not perform implicit type conversion, truncation,
 coordinate scaling, device substitution, or fallback-value resolution. If the

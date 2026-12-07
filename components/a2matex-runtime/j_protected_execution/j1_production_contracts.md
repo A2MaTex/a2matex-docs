@@ -325,6 +325,12 @@ needing a delete API. Local Runtime shutdown still uses the private owner channe
 
 ### 4.1 Prepare a session and establish identity before admission
 
+The focused [J14 reauthorization spec](j14_reauthorization_resume.md) defines the
+live expired-target source, replacement acceptance, receipt-first local replay,
+exact envelope retry identity and state-preserving handoff. J14 APIs and Backend
+REAUTHORIZE are implemented; native/live acceptance and the named release gates
+remain open. Use the current 0.3.0 build, not an older artifact with that label.
+
 `PrepareRequest` is one of these closed objects:
 
 ```json

@@ -39,6 +39,15 @@ verification; automatic output discovery remains A7/I1.
 
 ## 1. Node contract
 
+T05 bounds saved PNGs to 256 MiB/1,024 owned files, including stages and failed
+removals. Storage pressure expires oldest eligible artifacts; in-flight stages
+and downloads remain protected. When capacity cannot be obtained, Screenshot
+returns the existing `PERSISTENCE_FAILED` outcome without an unaccounted file or
+automatic recapture. `artifactId` remains the same output contract, but an old ID
+may later return 404. Storing that ID in a variable does not permanently retain
+the PNG. Full-screen/crop behavior and the existing 16 MiB per-image bound stay
+unchanged. See [T05 retention](../../../workflow_automation_improvements/t05_artifact_retention.md).
+
 | Item | Requirement |
 |---|---|
 | Node type and handler key | Both are `android.screenshot`. |

@@ -1,6 +1,11 @@
 # Cloud Workflow Validation Feature Spec
 
-**Status:** Backend core complete; node execution-setting extension pending implementation
+**Status:** Backend core implemented, including T06 controlled-cycle validation/compilation
+
+**T06 update — 2026-11-30:** Backend controlled-cycle validation and compilation
+are implemented and verified with focused acceptance tests. Runtime parity and
+repeated execution remain T07/T08. See the
+[implementation/fixture contract](../../../workflow_automation_improvements/t06_backend_controlled_cycles.md).
 
 **Phase:** `a2matex-be/phase4.md` / Studio workflow checklist phase 7
 
@@ -32,7 +37,7 @@ Accepted by the next compiler slice but not implemented by the current validator
 Deferred:
 
 - binding values and references;
-- controlled-loop semantics and future expression forms;
+- Runtime loop execution and future expression forms;
 - assets and credentials;
 - result persistence, queue orchestration, encryption, packaging, and execution.
 
@@ -100,16 +105,25 @@ a valid token, active session, active user, active role, and active device.
 
 ## 6. Graph contract and schema version
 
-**Implemented in Backend and local Runtime validation:** The strict node `editor`
-object accepts `label` and `description`, each a non-empty string or `null`.
-Reject empty strings and other types. Accept omission in existing graphs and
-handle it as `null`. Existing `x` and `y` remain
-required. Studio falls back to the definition name for a null label and
-hides a null note. The fields are saved with the project graph,
-have no semantic validation effect, and are omitted from Runtime IR.
-`editor.x` and `editor.y` are Studio canvas coordinates. The local Runtime
-validator receives them because it validates the full Editor Graph.
+**Updated 2026-11-30, Backend and local Runtime:** `editor` is a required JSON
+object with opaque presentation metadata. Accept Studio's `name`, `labelMode`,
+`description`, coordinates and additional JSON properties without a field
+allowlist or field-specific type/required rules. An empty object is valid;
+missing, null, array and scalar editor values are not. Existing graph payload
+limits remain. Studio owns validation of its canvas fields.
+
+Saving/syncing preserves the metadata, and both compilers omit the entire
+`editor` object from Runtime IR. Graph/node/edge fields outside this metadata
+remain strict. Source draft hashes still include the saved editor JSON; excluding
+it from executable IR does not change source hash rules.
+`editor.x` and `editor.y`, when supplied by Studio, describe canvas coordinates.
 Android targeting uses the action's target mode and input bindings.
+
+Verified on 2026-11-30 with representative Studio metadata and an empty editor
+object: both Backend compilation and the Runtime validation/compilation APIs
+accept them and produce identical IR to the original graph. Missing/null/array/
+scalar editor containers and unexpected execution fields remain invalid. The
+existing Backend validation suites and full Runtime regression suite pass.
 
 Editor Graph v1 requires:
 
@@ -118,14 +132,22 @@ Editor Graph v1 requires:
 - `entryNodeId`, node array, and edge array;
 - JSON-object `config` and `bindings`;
 - optional `timeoutMs` integer from 1 to 600,000;
+- optional node-level `postDelayMs` integer from 0 to 300,000 milliseconds;
 - optional strict `retryPolicy` with optional `maxAttempts` from 1 to 3 and optional `delayMs` from
   0 to 60,000;
 - `STOP` or `ERROR_BRANCH` policy;
-- finite editor coordinates;
+- a required JSON-object `editor`, with its properties left to Studio;
 - strict graph/node/edge fields.
 
 Contract/type failures use `EDITOR_GRAPH_CONTRACT_INVALID`. Another positive schema version uses
 `GRAPH_SCHEMA_VERSION_UNSUPPORTED`.
+
+Runtime compilation and IR admission now use this same identifier contract:
+trim outer ECMAScript whitespace, require non-empty text, and enforce 100 UTF-16
+code units. Spaces/Unicode inside an ID are valid. Apply this consistently to
+nodes, edges, entry/endpoints and node-output references; preserve UUID rules for
+Switch rules and Runtime-created execution records. No Backend rule change is
+needed for this alignment.
 
 Compilation resolves missing execution settings without mutating the Editor Graph:
 
@@ -138,6 +160,20 @@ delayMs = node.retryPolicy.delayMs ?? 0
 The Runtime IR node always contains all three effective values. For
 `flow.wait_variable`, `config` contains only the Global key `name`; the effective
 node-level `timeoutMs` is the wait deadline.
+
+[T12 Backend post-delay support](../../../workflow_automation_improvements/t12_backend_post_delay.md)
+is implemented. The compiler omits absent/zero `postDelayMs` and preserves a
+positive value on the executable node. Any positive value, including an encoded
+End-node value, raises `minimumRuntimeVersion` to at least `0.3.0`; higher trusted
+definition requirements win. Without positive post-delay, the existing node and
+controlled-loop minimums remain unchanged. Schema/IR versions stay `1`.
+
+Invalid values are not coerced and produce `EDITOR_GRAPH_CONTRACT_INVALID` at
+`nodes[index].postDelayMs` through the existing diagnostic envelope. This is
+common execution policy, not a binding, targeting mode, editor property or catalog
+setting. Backend validation/compilation never waits. Actual waiting after committed
+success is T13 Runtime work; Studio configuration is T14. Do not run positive-delay
+IR on the current 0.2.0 Runtime. T12–T24 target a single Runtime release, `0.3.0`.
 
 `schemaVersion` versions the graph JSON structure, not the Node Catalog. Adding node types keeps
 existing graphs on version `1`. A future breaking graph-format version should have its own parser
@@ -199,14 +235,36 @@ and output schemas. See the
 [shared binding contract](../../a2matex-runtime/contracts/workflow_bindings.md).
 
 - Unique node and edge IDs.
-- Exactly one Start matching `entryNodeId`.
+- Exactly one Start matching `entryNodeId`, with no incoming edge.
 - Existing edge endpoints and source ports.
 - No outgoing edge from End.
 - Every node reachable from Start.
 - At least one reachable End.
-- No directed cycles in the MVP.
+- Every directed cycle must pass through `flow.switch`. Direct self-edges,
+  including Switch-to-itself, are invalid. Removing Switch nodes and their
+  incident edges must leave an acyclic graph; a Switch elsewhere in the same
+  strongly connected region does not authorize an action-only subcycle.
 - Every node type active in the current catalog.
 - Static config required/type/range/pattern/additional-property checks.
+
+An incoming Start edge returns `START_NODE_HAS_INCOMING_EDGE` at
+`["edges", i, "targetNodeId"]`. Direct self-edges and uncontrolled DFS back-edges
+retain `GRAPH_CYCLE_DETECTED` at their original `["edges", i]` path. Topology uses
+iterative authored-order traversal and existing deterministic sorting/capping.
+Literal-true forever loops are valid when an End is structurally reachable;
+validation does not prove eventual exit or impose an iteration count.
+
+NODE_OUTPUT first-use checks remain unchanged: a consumer reachable from Start
+without its producer's success edge is invalid even if a later loop iteration
+could produce the value. Cache the visited-set analysis per producer; do not
+assume array order/topological ordering. Flow/Global variable declaration checks
+are not introduced.
+
+The shared Backend compiler preserves return edges without unrolling and emits
+minimumRuntimeVersion at least `0.2.0` for cyclic graphs, or a higher referenced
+Node Definition minimum. Acyclic Switch graphs retain their existing minimum.
+Both live draft and frozen Submission compilation use this same build path.
+No schema version, node definition, database migration or new route is needed.
 
 ## 8. Limits, access, and safety
 

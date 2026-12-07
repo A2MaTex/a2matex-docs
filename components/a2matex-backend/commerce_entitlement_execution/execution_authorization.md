@@ -2,9 +2,9 @@
 
 ## Overview
 
-**Status:** START issuance/key-envelope API and Backend renewal are implemented. [Section 15](#15-backend-lease-renewal-implementation-contract) defines the renewal contract and verification evidence. Runtime protected start through J11 is implemented; Runtime renewal acceptance (J12), authorization signals (J13), fresh-session reauthorization and Launcher renewal integration remain later deliveries.
+**Status:** START, Backend renewal and fresh-session REAUTHORIZE are implemented. [Section 15](#15-backend-lease-renewal-implementation-contract) records renewal; the focused [reauthorization spec and evidence](execution_reauthorization.md#10-implementation-evidence--2026-12-07) records the new delivery. Runtime protected start, renewal acceptance (J12) and signals (J13) are implemented; Runtime J14/live continuation remain pending. Launcher integration has a separate [handoff](../../a2matex-runtime/integration/runtime_product_execution.md).
 **Module group:** 04 — Commerce, Entitlement, and Execution.  
-**Review:** START implementation evidence remains dated 2026-11-27. Renewal implemented and verified on 2026-11-28 with the full Backend suite and disposable PostgreSQL; the applied two-table schema remains unchanged. Live customer/permission deployment and Runtime J12 acceptance remain pending.
+**Review:** START evidence remains dated 2026-11-27; renewal evidence 2026-11-28. Reauthorization implemented and verified on 2026-12-07 with HTTP/crypto/disposable PostgreSQL checks, production build/lint and Backend regressions. The two-table schema remains unchanged. Whole-project test typing has errors in untouched suites; live/native integration and permission deployment remain pending.
 **Owner:** Backend. Runtime verifies grants locally; Launcher transports authorization responses.
 
 Execution Authorization gives one authenticated customer temporary permission to execute one exact installed Product Release. Backend checks current access, binds the decision to the Runtime execution/session/public key and signs a short-lived lease. It does not execute workflows, inspect Android devices or receive a plaintext workflow.
@@ -15,7 +15,9 @@ complete START API.
 It reuses KeyService and the applied two-table schema. This document now also
 defines Backend renewal using the same module and tables.
 The renewal path signs an advancing grant without opening the Release key.
-Fresh-session reauthorization and Runtime renewal submission remain unimplemented.
+Fresh-session reauthorization is implemented under its focused specification.
+Runtime renewal submission and Product observation are implemented; actual
+Launcher and live/native acceptance remain separately owned.
 
 ```mermaid
 flowchart TD
@@ -29,7 +31,9 @@ flowchart TD
     C --> O[Commit then return lease envelope and server time]
     O --> V[Implemented Runtime J6 to J11 verification loading and execution]
     V -.-> N[Implemented Backend renewal in section 15]
-    N -.-> D[Later Runtime J12 acceptance and J13 signals]
+    N --> D[Implemented Runtime J12 acceptance and J13 signals]
+    D --> F[Implemented Backend reauthorization]
+    F -.-> P[Later Runtime J14 live acceptance]
 ```
 
 ### Reading and implementation order
@@ -42,6 +46,10 @@ flowchart TD
 5. Sections 10–13 define errors, source mapping, staged acceptance and manual checks.
 6. Section 14 records consumer ownership and deferred implementation.
 7. [Section 15](#15-backend-lease-renewal-implementation-contract) defines the implemented Backend renewal delivery: exact API, unchanged schema, renewal timing, transaction/replay rules, source mapping and acceptance. Read it together with sections 3, 6–10; START evidence does not count as renewal acceptance.
+8. [Fresh-session reauthorization](execution_reauthorization.md) is the focused
+   implementation spec and evidence for the additive delivery. Earlier START-only exclusions are
+   historical delivery boundaries; that spec defines the additive REAUTHORIZE
+   change without duplicating the module design.
 
 Shared wire authority: [Runtime production contracts](../../a2matex-runtime/j_protected_execution/j1_production_contracts.md#5-matching-backend-contracts). Database shape: [group 04 schema, section 5](../db_design/04_commerce_entitlement_execution.md#5-execution-lease). Product key ownership: [Key Service](../security/key_service.md). Business overview: [Production Execution Authorization v1](../../../specifications/production_execution_authorization_v1.md).
 
@@ -215,7 +223,7 @@ Paths are relative to configured API_PREFIX. All new routes require Backend Bear
 | Endpoint | Owner and availability |
 | --- | --- |
 | GET /products/{productId}/package-download?releaseId=... | Existing Product module; no new implementation in this delivery |
-| POST /execution-authorizations | START implemented; REAUTHORIZE remains a later delivery |
+| POST /execution-authorizations | START and REAUTHORIZE implemented; see the [focused reauthorization contract](execution_reauthorization.md) |
 | POST /execution-authorizations/{leaseFamilyId}/renew | Implemented in section 15; permission deployment/live customer acceptance and Runtime submission pending |
 
 No grant-list/status, generic decrypt/key-download or temporary lease-only HTTP
@@ -306,7 +314,7 @@ and response appear once in section 4.3 and are normative.
 
 | Concern | Required implementation |
 | --- | --- |
-| Route | `@Controller('execution-authorizations')` plus `@Post()`, under the configured API_PREFIX. Only START is accepted now. |
+| Route | `@Controller('execution-authorizations')` plus `@Post()`, under the configured API_PREFIX. START remains its strict branch; REAUTHORIZE uses the additive [focused contract](execution_reauthorization.md). |
 | Authentication | Existing Bearer guard and `@ActiveUser('userId')`; the token is the Backend customer token, not the local Runtime token. |
 | Permission | Existing route permission for POST plus `API_PREFIX_PATH + '/execution-authorizations'`. No IsPublic or SkipPermissionCheck. The service separately requires current active Customer membership and usable access. |
 | Input model | Reuse strict InitialAuthorizationRequest unchanged, including explicit null previousLeaseFamilyId. User ID is trusted context. Reject unknown fields, including directory/packageRef, launcherVersion, device lists, client algorithms, private/content/signing keys or claimed userId. |
@@ -315,7 +323,7 @@ and response appear once in section 4.3 and are normative.
 | Committed replay | HTTP 200 and global statusCode 200. Replayed is internal metadata, not a public field. |
 | Output | Exactly requestId, executionId and authorization containing lease, keyEnvelope and serverTime. The global interceptor wraps once as data/statusCode. No family row, sequence, replayed, signing config or private fields are added. |
 | Cache | Cache-Control: no-store, including parser/guard/domain failures. Do not add ETags or response caching for this endpoint. |
-| Unsupported operations | purpose REAUTHORIZE/RENEW fails the START DTO with 422; ordinary renewal uses the separate nested route in section 15. Never silently reinterpret them as START. |
+| Operation selection | Strict public START/REAUTHORIZE union; service issueInitial remains START-only. RENEW is rejected here and uses the nested route in section 15. Never silently reinterpret another purpose as START. |
 
 The normal create-response convention `{id}` has an explicit approved exception
 here: clients need the complete cryptographic authorization response. Declare
@@ -325,7 +333,8 @@ The encryptedKey schema must describe canonical standard Base64 of exactly 384
 bytes (512 encoded characters); that length naturally needs no literal `=`.
 It must not accept Base64URL, whitespace or extra envelope fields.
 
-The thin controller calls the **extended existing issueInitial**, chooses 201/200
+The thin controller explicitly dispatches START to issueInitial and REAUTHORIZE
+to reauthorize in the existing service, then chooses 201/200
 from its trusted internal replay flag using Response passthrough, then returns
 only the public projection. Set the status before returning so TransformInterceptor
 uses the same statusCode as the actual HTTP response. Document both statuses in
@@ -1100,11 +1109,11 @@ normal Backend test-scope discussion.
 | Runtime J6 — delivered | Signed fixtures and claim/header/time/identity contract | Already implemented; all 22 v2 cases pass, live application remains later |
 | Backend START envelope/API — delivered | Existing issuer, reservations, Release wrapped key and validated session public key | Protected START route, complete envelope response and public v3 fixture handoff; deployment permission assignment and live customer acceptance pending |
 | Backend renewal — implemented | Same family/current grant, receipt unique key and owner/CAS protocol | Section 15: protected renew route, unexpired base-grant guard, advancing sequence/deadlines, no envelope; live/Runtime acceptance pending |
-| Backend fresh-session reauthorization | Same durable execution/family and receipt model | Same-family expired-grant check, fresh session/key, advancing sequence, new envelope |
-| Runtime protected execution through J11 — implemented | Signed lease and envelope | Protected start, RAM-only loading and attempt/expiry gates are available; accepting renewal and live reauthorization remain J12/J14 |
-| Launcher integration | Complete START API available; remaining operations deferred | Transport local preparation bindings, forward authorization, renew and monitor without plaintext keys |
+| Backend fresh-session reauthorization — implemented | Same durable execution/family and receipt model | [Focused evidence](execution_reauthorization.md#10-implementation-evidence--2026-12-07): expired-base checks, fresh session/key, advancing grant/envelope, atomic replay/CAS and J14 fixtures; live acceptance remains downstream |
+| Runtime protected execution through J13 — implemented | Signed lease/envelope, renewal and safe observation | Protected start, RAM-only loading, attempt/expiry gates, renewal acceptance and Product SSE are available; live reauthorization remains J14 |
+| Launcher integration — handoff ready | Implemented preparation/START/renewal/Product observation | [Implementation guide](../../a2matex-runtime/integration/runtime_product_execution.md): transport bindings, renew and monitor without plaintext keys; Launcher code/acceptance separately owned |
 
-RENEW and future REAUTHORIZE must atomically replace the exact recorded base grant. No sequence overflow, cross-customer transfer, package replacement, family recreation, deadline rollback or stale-receipt replay is permitted. Their enum values/schema seams avoid migration churn. RENEW is implemented in section 15; REAUTHORIZE behavior and endpoint support remain deferred.
+RENEW and REAUTHORIZE atomically replace the exact recorded base grant. No sequence overflow, cross-customer transfer, package replacement, family recreation, deadline rollback or stale-receipt replay is permitted. Both reuse the existing schema. RENEW is implemented in section 15; REAUTHORIZE is [implemented](execution_reauthorization.md) with Runtime J14 consumption still pending.
 
 Cloud ExecutionReport, instant offline revocation, restart-and-resume, device licensing, remote trust discovery, automatic key rotation infrastructure, administrative lease-management APIs and generic audit/outbox systems are outside this module's current scope.
 

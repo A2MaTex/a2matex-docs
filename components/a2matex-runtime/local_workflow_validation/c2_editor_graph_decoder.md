@@ -108,7 +108,7 @@ A node contains exactly:
 | `timeoutMs` | JSON number or omitted | Integer from 1 to 600,000; compiler uses the Node Definition default when omitted |
 | `retryPolicy` | object or omitted | Strict optional execution policy described below |
 | `errorPolicy` | string | `STOP` or `ERROR_BRANCH` |
-| `editor` | object | Strict Studio canvas metadata with required finite numeric `x` and `y` |
+| `editor` | object | Required opaque JSON object; Studio owns its presentation fields |
 
 When present, `retryPolicy` contains only optional `maxAttempts` and `delayMs`.
 `maxAttempts` is an integer from 1 to 3 and `delayMs` is an integer from 0 to
@@ -116,12 +116,15 @@ When present, `retryPolicy` contains only optional `maxAttempts` and `delayMs`.
 not mutate the Editor Graph.
 
 The Runtime Agent receives the full Editor Graph for local authoring
-validation. Its decoder checks the `editor` object against the same shape
-as Backend validation. The Go `Position` struct represents this object.
-`x` and `y` place the node on the Studio canvas. Optional `label` gives the
-node a custom display name, and optional `description` stores the
-publisher's note. Both accept non-empty strings or `null`. Omission is
-equivalent to `null`. Unknown fields are rejected.
+validation. As agreed on 2026-11-30, its decoder and Backend validation require
+`editor` to be a JSON object but do not interpret its fields. The Go DTO uses
+the same raw JSON-object representation as `config` and `bindings`.
+Studio can supply `x`, `y`, `name`, `labelMode`, `description` and future
+presentation properties without updating either execution validator. Empty
+objects are accepted. Missing, null, array and scalar containers are rejected.
+There are no coordinate, label or description rules at this boundary; Studio
+owns validation and rendering of those values. Metadata remains bounded by
+the existing graph byte limit and is never evaluated or executed.
 
 The Runtime local compiler and Backend compiler omit the entire `editor` object
 when compiling Runtime IR. Android
@@ -165,9 +168,10 @@ identifiers.
 
 ## 4. Strict JSON rules
 
-The root, node, edge, and `editor` objects reject every unknown field. `config`
-and `bindings` deliberately allow arbitrary property names because their
-contents have different later owners.
+The root, node and edge objects reject every unknown field. `config`, `bindings`
+and `editor` deliberately allow arbitrary property names because their contents
+have different later owners. Only `editor` is exempt from execution-oriented
+field validation; node contracts still govern `config` and `bindings` later.
 
 All required fields must be present. The decoder rejects:
 
@@ -176,8 +180,7 @@ All required fields must be present. The decoder rejects:
 - non-object root values;
 - invalid UTF-8 JSON input;
 - JSON numbers that cannot satisfy the exact target rule;
-- non-finite editor coordinates after numeric conversion;
-- values inside `config` or `bindings` that are not valid JSON values.
+- values inside opaque objects that are not valid JSON values.
 
 Duplicate JSON property names use last-write-wins decoding, matching the
 Backend's current JSON transport behavior. Producers must not rely on duplicate
@@ -185,7 +188,7 @@ names, and a future contract may reject them only through a reviewed
 cross-language change. C2 must ensure that the Go decoder and its tests apply
 the same last-value rule at strict and opaque object levels.
 
-`config` and `bindings` may contain JSON null, booleans, strings, numbers,
+`config`, `bindings` and `editor` may contain JSON null, booleans, strings, numbers,
 arrays, and objects. C2 preserves their JSON meaning but does not interpret
 credentials, references, node inputs, or static schema rules. Go values must use
 `json.RawMessage` or another representation that does not silently coerce large
@@ -199,15 +202,16 @@ Every shape or field violation uses:
 {
   "code": "EDITOR_GRAPH_CONTRACT_INVALID",
   "message": "Editor Graph does not match the required contract",
-  "path": ["nodes", 2, "editor", "x"]
+  "path": ["nodes", 2, "editor"]
 }
 ```
 
 The path points to the narrowest safe location known by the decoder. Root
 problems use an empty path. To preserve the Backend Zod response, an unknown
 property produces one diagnostic at its containing strict object rather than
-including the unknown property name: root `[]`, node `['nodes', i]`, edge
-`['edges', i]`, or editor `['nodes', i, 'editor']`. C2 must not copy the
+including the unknown property name: root `[]`, node `['nodes', i]`, or edge
+`['edges', i]`. Editor properties do not cause unknown-field diagnostics;
+an invalid editor container is reported at `['nodes', i, 'editor']`. C2 must not copy the
 rejected key, value, or raw parser message into the diagnostic.
 
 When the input cannot be traversed safely after a root-level failure, C2 may
@@ -263,8 +267,8 @@ No database, filesystem, network, or goroutine is involved.
   errors containing source excerpts.
 - Do not deserialize workflow data into executable types or accept executable,
   shell, ADB, target-serial, or artifact-path instructions.
-- Reject unknown fields so a newer or misspelled contract cannot be silently
-  ignored.
+- Reject unknown execution-contract fields. Preserve opaque editor metadata
+  without treating it as execution configuration.
 - Preserve numeric values without architecture-dependent coercion.
 - C2 performs no environment expansion, template evaluation, expression
   evaluation, file access, URL access, or command execution.
@@ -276,7 +280,7 @@ inside the internal validation boundary:
 
 ```text
 internal/validation/editorgraph/
-├── model.go       # Typed Graph, Node, Edge, EditorPosition, ErrorPolicy
+├── model.go       # Typed Graph, Node, Edge, opaque Editor object, ErrorPolicy
 ├── decoder.go     # Strict JSON decoding and trailing-content rejection
 └── contract.go    # Field validation and C1 diagnostic construction
 ```
@@ -284,8 +288,8 @@ internal/validation/editorgraph/
 The decoder uses the Go standard library. No schema-validation or alternative
 JSON dependency is justified for the current bounded contract.
 
-The typed graph should use concrete structs with explicit JSON tags. `config`
-and `bindings` remain named raw JSON-object types rather than `map[string]any`.
+The typed graph should use concrete structs with explicit JSON tags. `config`,
+`bindings` and `editor` remain raw JSON-object types rather than `map[string]any`.
 The C2 package imports the C1 contract package; C1 must not import C2.
 
 The HTTP request envelope is not defined here. C5 owns extracting the raw
@@ -300,12 +304,12 @@ Focused table-driven tests should cover:
 - the A8 unknown root field produces `EDITOR_GRAPH_CONTRACT_INVALID` at the
   containing root-object path;
 - missing and `null` required fields;
-- unknown fields at root, node, edge, and editor levels;
-- unknown fields remain allowed inside `config` and `bindings`;
+- unknown fields at root, node and edge levels;
+- arbitrary fields remain allowed inside `config`, `bindings` and `editor`;
 - empty, whitespace-only, overlength, and trim-normalized identifiers;
 - valid and invalid node-type patterns and the 255-character limit;
 - both error policies and an unknown policy;
-- finite integer and fractional coordinates, plus overflow/non-finite cases;
+- opaque editor round trips and rejection of non-object editor containers;
 - invalid version types and values;
 - a positive unsupported version produces
   `GRAPH_SCHEMA_VERSION_UNSUPPORTED` and still permits applicable C3/C4
@@ -313,8 +317,8 @@ Focused table-driven tests should cover:
 - multiple JSON values and trailing non-whitespace content;
 - duplicate object properties use the final value at strict and opaque object
   levels, matching the Backend transport behavior;
-- nested arrays, objects, booleans, numbers, strings, and null in `config` and
-  `bindings` without semantic interpretation;
+- nested arrays, objects, booleans, numbers, strings, and null in opaque objects
+  without semantic interpretation;
 - input and diagnostics never expose rejected values; and
 - repeated decoding produces the same typed value and ordered C1 result.
 
